@@ -153,6 +153,7 @@ bool Restore(void);
 void SaveSettings(void);
 void RestoreSettings(void);
 void formatFlashDrive(void);
+void bootloader(void);
 
 void setDCBvoltage(void);
 void getDCBvoltage(void);

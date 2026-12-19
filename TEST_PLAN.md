@@ -394,6 +394,18 @@ report. Mark T12 SKIPPED if there is no MIPS controller.
 | T12.6 | Supply ON, Start on Generator 1, Save method, All off, Load method | After All off the supply is off and generator 1 is stopped. After Load method CH1 is 25 again and the supply and generator stay off |
 | T12.7 | In MIPS comms send `SPGTRG,1,R` and `SPGTRGL,1,FALLING`, then reload `panel/DCBswitch_MIPS.cfg`. Pick Trig in = T on Generator 1, then `-` | After the reload `GPGTRG,1` = `R`, `GPGTRGL,1` = `FALLING` and the boxes show them. After T: `GPGTRG,1` = `T`; after `-` still `T` |
 
+## T13 Bootloader (BLOAD)
+
+Run last: it reflashes the board. `BLOAD` reboots into the Teensy bootloader, which has no serial
+port; `pio run -t upload` then programs it without the button.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T13.1 | Upload a script containing `a = cmd("BLOAD");` to slot 0, `STENA,Script0,TRUE`, wait 2 s, `STENA,Script0,FALSE`; `GVER`; `GSCRIPTVAR,0,0` | ACK; normal reply (board did not reboot); first value `0` (BLOAD NAKed from a script) |
+| T13.2 | `SRBTST,FALSE`; `SDCPWR,ON`; `T5 common setup` then `SPGENA,1,TRUE`; `BLOAD` | ACK each; ACK for `BLOAD`, then the serial port disappears within 1 s and a Teensy in bootloader mode appears on USB (vendor 16C0, product 0478) |
+| T13.3 | `pio run -t upload` (no button press), reopen the port; `GVER`; `GDCPWR`; `GPGENA,1` | Upload succeeds; version reply; `OFF`; `FALSE` |
+| T13.4 | `BLOAD,1` | NAK (no arguments allowed), board keeps running |
+
 ## Finish
 
 Write `TEST_RESULTS.md` with: date, Teensy port, firmware commit (`git rev-parse --short HEAD`),

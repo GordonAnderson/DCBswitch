@@ -156,3 +156,11 @@ skipped (no MIPS controller).
 ## T12 MIPS system panel (manual, optional)
 - T12 SKIPPED (no MIPS controller available). The MIPS panel's HV message rename and combo
   boxes were checked against the MIPS controller source only.
+
+## T13 Bootloader (BLOAD)
+- T13.1 PASS: a script calling `cmd("BLOAD")` was refused (result 0); the board kept running
+- T13.2 PASS: with the supply ON and pulse generator 1 enabled, `BLOAD` replied ACK; the USB serial
+  port disappeared and the Teensy bootloader (16C0:0478) appeared
+- T13.3 PASS: `pio run -t upload` programmed the board without pressing the button; afterwards
+  GVER normal, GDCPWR = OFF, GPGENA,1 = FALSE
+- T13.4 PASS: `BLOAD,1` was NAKed; the board kept running

@@ -51,7 +51,9 @@ revision, so pin them (`repo.git#<tag-or-commit>`) before a release.
 
 `firmware/` holds one `.hex` per release, named with its version (`DCBswitch_V1.3.hex`). Flash one
 without PlatformIO using the [Teensy Loader](https://www.pjrc.com/teensy/loader.html): File > Open
-HEX File, then press the button on the Teensy. To make a release, update `Version` and the version
+HEX File, turn on Automatic Mode, then send `BLOAD` over USB (or press the button on the Teensy).
+`BLOAD` turns the HV supply off, stops the generators and reboots into the Teensy bootloader; the
+Teensy Loader then programs the module. It is refused from scripts and over TWI. To make a release, update `Version` and the version
 history in `src/DCBswitch.cpp`, build with `pio run`, and copy `.pio/build/teensy40/firmware.hex`
 to `firmware/DCBswitch_V<version>.hex`.
 
@@ -100,7 +102,7 @@ the first argument. Use the built-in help for the full list with descriptions. M
 
 | Group | Commands |
 |-------|----------|
-| System | `GVER`, `?NAME`, `SAVE`, `RESTORE`, `FORMAT`, `STWIADD`/`GTWIADD` (hex, valid 0x08–0x77, applied after `SAVE` and reset) |
+| System | `GVER`, `?NAME`, `SAVE`, `RESTORE`, `FORMAT`, `BLOAD` (bootloader for firmware update), `STWIADD`/`GTWIADD` (hex, valid 0x08–0x77, applied after `SAVE` and reset) |
 | DC bias | `SDCBS`/`GDCBS`, `GDCBSV` (readback), `SDCPWR`/`GDCPWR`, `?RBTST`, `CALCH` |
 | Digital IO and FETs | `SDIO`/`GDIO`, `SSW`/`GSW`, `PSW`, `STRGSW`/`GTRGSW` |
 | Pulse generator | `SPG*` / `GPG*`: `ENA`, `RET`, `ARMT`, `ARML`, `TRG`, `TRGL`, `SKIP`, `DLY`, `WDTH`, `TRGO`, `TRGF`, `OUTCH`, `PV`, `NUM`, `PER` |
