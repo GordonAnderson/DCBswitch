@@ -1,53 +1,58 @@
 #ifndef DCBSWITCH_H_
 #define DCBSWITCH_H_
 
-// TWI commands and constants
-// DCBswitch TWI commands
-// Set parameter command
+// DCBswitch definitions: TWI command codes, pin map and the settings structures.
+//
+// The DCBswitch structure is saved to flash and read/written byte-for-byte by MIPS
+// through the TWI EEPROM emulation. Changing its layout invalidates saved settings
+// and breaks MIPS compatibility.
+
+// TWI (MIPS bus) command codes. Sent as the first byte with the MSB set.
+// Set parameter commands
 #define TWI_DCBS_SERIAL     0x27        // This command enables the TWI port to process serial commands
 #define TWI_DCBS_EEPROM     0x01        // This command enables the EEPROM interface, true or false
-#define SET_DCBS_SDOUT      0x02        // Set digitial output,A|B|C|D,0|1
+#define SET_DCBS_SDOUT      0x02        // Set digital output,A|B|C|D,0|1
 #define SET_DCBS_PWR        0x03        // Set the DCB power supply on|off, true or false
 #define SET_DCBS_FETSW      0x04        // Set FET switch state, on|off, true or false
 #define SET_DCBS_FETPULSE   0x05        // FET switch output, switch number, width in uS
 #define SET_DCBS_SWFOL      0x06        // Set FET switch to follow input, switch number, 0|Q|R|S|T
 #define SET_DCBS_RBTST      0x07        // Set voltage readback testing, true or false
 // Return status commands
-#define GET_DCBS_AVALIBLE   0x82        // Returns the number of bytes avalible in output buffer, 16 bit unsigned int
-#define GET_DCBS_SDIN       0x41        // Returns digitial input,A|B|C|D|Q|R|S|T
-#define GET_DCBS_VRB        0x42        // Returns the DCBS channels voltage readbacks 
+#define GET_DCBS_AVALIBLE   0x82        // Returns the number of bytes available in output buffer, 16 bit unsigned int
+#define GET_DCBS_SDIN       0x41        // Returns digital input,A|B|C|D|Q|R|S|T
+#define GET_DCBS_VRB        0x42        // Returns the DCBS channels voltage readbacks (unused, see GET_DCBS_RBTST)
 #define GET_DCBS_PWR        0x43        // Returns the DCB power supply on|off, true or false
 #define GET_DCBS_FETSW      0x44        // Returns FET switch state, on|off, true or false
 #define GET_DCBS_SWFOL      0x45        // Returns FET switch follow input state, switch number
-#define GET_DCBS_RBTST      0x46        // Returns voltage readback testing, true or false
+#define GET_DCBS_RBTST      0x46        // Note: currently returns the 4 voltage readbacks as floats
 
-#define ESC   27
+#define ESC   27                        // Ends serial-over-TWI mode
 #define ENQ   5
 
-#define FILTER        0.1
+#define FILTER        0.1               // Readback low pass filter coefficient, 0 to 1
 
-// Readback voltage test trip point
-#define TRIPVOLTAGE   5
-#define HOLDOFF       50
+// Readback voltage protection
+#define TRIPVOLTAGE   5                 // Supply trips off if |readback - setpoint| exceeds this, volts
+#define HOLDOFF       50                // Settling time after a change, in 100 mS Update() calls
 
-#define SIGNATURE     0xAA55A5A5
+#define SIGNATURE     0xAA55A5A5        // Marks a valid saved settings record
 
-// Tennys 4.0 Pin assinments
+// Teensy 4.0 pin assignments
 // Digital outputs
 #define   DIOA    23
 #define   DIOB    22
 #define   DIOC    21
 #define   DIOD    20
-// Digotal inputs  
+// Digital inputs
 #define   DIOQ    17
 #define   DIOR    16
 #define   DIOS    15
 #define   DIOT    14
 
-#define   CS      10
-#define   SW1     9
-#define   SW2     8
-#define   PWROFF  5
+#define   CS      10                  // AD5592 chip select
+#define   SW1     9                   // FET switch 1, active low
+#define   SW2     8                   // FET switch 2, active high
+#define   PWROFF  5                   // HV supply off when high
 
 // AD5592 channel assignment
 #define   CH1_CTRL  0
@@ -66,6 +71,8 @@
 
 #define MAXRAMPPOINTS 10
 
+// One ramp channel: a table of (time, voltage) points applied to a DC bias output.
+// Voltages are linearly interpolated between points; the last value is held.
 typedef struct
 {
   bool  enable;                 // Channel enable
@@ -87,17 +94,19 @@ typedef struct
   Ramp      ramp[2];                // Channel 1 and 2 ramps
 } Ramps;
 
+// Values last written to the hardware, used to detect changes.
 typedef struct
 {
-  bool          update;
-  bool          pwrEnable;
-  float         DCBV[4];
+  bool          update;                 // Force all outputs to be rewritten
+  bool          pwrEnable;              // Power supply state last applied
+  float         DCBV[4];                // DC bias setpoints last written to the DACs
 } State;
 
+// Pulse generator settings. Selector fields hold a character ('Q', 'A', '1'...) or 0 for none.
 typedef struct
 {
-  bool          enable;
-  bool          reTrig;
+  bool          enable;                 // Running when true, cleared after the sequence unless reTrig
+  bool          reTrig;                 // Re-arm automatically after each sequence
   char          armTrig;                // Arm the pulse generator, Q,R,S,T,or 0 to disable
   int           armLevel;               // Arm trigger level
   char          trig;                   // Pulse generator trigger, Q,R,S,T,or 0 to disable
@@ -108,11 +117,12 @@ typedef struct
   char          trigOut;                // Output signal for pulse, A,B,C,D,or 0 to disable
   char          trigFET;                // FET switch to toggle, 1,2,or 0 to disable
   int           outputCh;               // Output voltage channel, 1,2,3,4, or 0 to disable
-  float         pulseV;                 // Pulse active voltage
-  int           numPulse;               // -1 = forever
+  float         pulseV;                 // Pulse active voltage, used when outputCh is set
+  int           numPulse;               // Pulses per trigger
   int           period;                 // Pulse period in uS
 } PulseGen;
 
+// Complete module settings, saved to flash by SAVE.
 typedef struct
 {
   int16_t       Size;                   // This data structures size in bytes

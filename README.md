@@ -87,7 +87,7 @@ The module is an I2C slave (default address 0x54). Because MIPS expects a serial
 
 ## Safety notes
 
-- The HV supply is off at boot. If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
+- The HV supply is held off during boot, then set to the saved `SDCPWR` state (on, if settings were saved with it on). If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
 - Pulse generator and ramp settings are applied immediately; keep outputs disconnected when experimenting.
 
 ## Known issues / to review
@@ -96,9 +96,11 @@ Found during the PlatformIO port review and left unchanged because they need har
 
 - `myfs.begin(0x1024 * 64)` in `setup()`: 0x1024 looks like a typo for 1024. Changing it alters the flash file system size, so saved settings would be lost.
 - `GET_DCBS_VRB` (0x42) is defined but unused; the voltage readbacks are returned for `GET_DCBS_RBTST` (0x46). Confirm which code MIPS uses.
-- `pulseGenPulse()` raises a user setting (`PG[ch].width`) when it is below the timing correction.
 - Several ISR-shared fields (`dcbs.PG[].enable`, DIN callback tables) are not `volatile`.
-- Enabling the ramp generator twice with an external trigger attaches the callback twice (harmless, `DIN` ignores duplicates).
+- While a pulse generator drives a DC bias channel, `Update()` stops writing the DACs and reading the ADCs, but the readback trip test keeps running on the last readbacks. Changing a setpoint (`SDCBS`) in that state can trip the supply off.
+- A pulse generator with width 0 or pulse count 0 never finishes its sequence, so it is not re-armed or disabled.
+- `SET_DCBS_FETPULSE` (TWI) waits for the pulse width (up to 10 ms) inside the I2C interrupt.
+- `SRAMP` does not check that time points increase, and leaves a partly updated table if an argument is bad.
 - No automated tests; `test/` is empty. Command parsing could be covered with the GAACE_Core test setup.
 
 ## License
