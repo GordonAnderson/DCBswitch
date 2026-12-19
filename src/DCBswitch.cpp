@@ -425,6 +425,17 @@ bool processRamps(Ramps *ramps)
   return true;
 }
 
+void rampTrigISR(void);
+
+// Stops the ramp generator: releases its trigger input, ends the current cycle and clears
+// its enable. Used by SRPENA,FALSE and Restore().
+static void rampStop(void)
+{
+  for(int i = 0; i < 4; i++) din[i]->detach(rampTrigISR);
+  dcbs.ramps.generating = false;
+  enableRG = false;
+}
+
 // Starts ramp generation, called directly or from the trigger input. A trigger during a ramp
 // restarts it from the first cycle.
 void rampTrigISR(void)
@@ -1276,9 +1287,9 @@ void SaveSettings(void)
 
 // Loads calibration data and settings from flash. Returns true if a valid settings
 // record (matching SIGNATURE) was found and applied. Nothing that drives the outputs is
-// started: the HV supply and the ramp generating flag keep their current state (off at boot),
-// and both pulse generators are left disabled, so a running generator stops (loop() returns
-// its outputs to idle). They only start again on an explicit command.
+// started: the HV supply keeps its current state (off at boot), and the pulse generators and
+// ramp generator are stopped and left disabled, so a running generator stops (loop() returns
+// pulse outputs to idle). They only start again on an explicit command.
 bool Restore(void)
 {
   static DCBswitch dcb;
@@ -1297,6 +1308,8 @@ bool Restore(void)
   systemData.close();
   if(dcb.Signature != SIGNATURE) return false;
   dcb.pwrEnable = dcbs.pwrEnable;   // Never enable the supply from saved settings
+  rampStop();                       // Stop the ramp generator and release its trigger
+  dcb.ramps.generating = false;
   for(int i = 0; i < 2; i++)
   {
     // Stop running pulse generators with their current settings, which say which outputs
@@ -1304,7 +1317,6 @@ bool Restore(void)
     if(dcbs.PG[i].enable) pulseGenDisable(i);
     dcb.PG[i].enable = false;
   }
-  dcb.ramps.generating = dcbs.ramps.generating;
   dcbs = dcb;
   return true;
 }
@@ -1796,14 +1808,15 @@ void getRPcycl(void)    {getPVvalue(dcbs.ramps.cycles, dcbs.ramps.cycles, false)
 void setRPena(void)
 {
   if(setPVvalue(&enableRG, NULL, false) == -1) return;
+  if(!enableRG)
+  {
+    rampStop();
+    return;
+  }
   // Release any earlier trigger, the trigger input may have changed since
   for(int i = 0; i < 4; i++) din[i]->detach(rampTrigISR);
-  if(enableRG)
-  {
-    if(dcbs.ramps.trig == 0) rampTrigISR();
-    else dinFor(dcbs.ramps.trig)->attach(dcbs.ramps.trigLevel, rampTrigISR);
-  }
-  else dcbs.ramps.generating = false;
+  if(dcbs.ramps.trig == 0) rampTrigISR();
+  else dinFor(dcbs.ramps.trig)->attach(dcbs.ramps.trigLevel, rampTrigISR);
 }
 
 // GRPENA

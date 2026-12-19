@@ -150,6 +150,8 @@ readbacks never match a non-zero setpoint).
 | T2.10 | `SDCPWR,ON`; `RESTORE`; `GDCPWR` | ACK; ACK; `ON` (`RESTORE` leaves the supply state alone) |
 | T2.11 | `SPGENA,1,TRUE`; `RESTORE`; `GPGENA,1` | ACK; ACK; `FALSE` (`RESTORE` stops pulse generators) |
 | T2.11a | T5 common setup, then `SPGWDTH,1,5000000` and `SPGTRGO,1,D` (the saved settings use output A). `SPGENA,1,TRUE`, trigger (`SDIO,B,0`, `SDIO,B,1`), at 1 s `GDIO,D` = 1, then `RESTORE`; at +0.3 s `GDIO,D`, `GDIO,A`, `GPGENA,1`, `GPGTRGO,1` | `0`, `0` (stopped mid-pulse, the output it was driving is back to idle even though the restored settings name a different one); `FALSE`; `A`. Then `SDIO,B,0` |
+| T2.11b | `SRAMP,1,0,0,9000,0`; `SRPPER,10000`; `SRPCYC,1000`; `SRPTRG,0`; `SRPENA,TRUE`; `DEBUG`; `RESTORE`; `DEBUG`; `GRPENA` | ...; `Generating`; ACK; `not`; `FALSE` (`RESTORE` stops a running ramp) |
+| T2.11c | `SRPTRG,Q`; `SRPTRGL,RISING`; `SRPENA,TRUE`; `RESTORE`; trigger on Q (`SDIO,B,0`, `SDIO,B,1`); `DEBUG` within 1 s; `SDIO,B,0` | ...; ACK; `not` (the ramp's trigger input was released) |
 | T2.12 | `SDCPWR,OFF`; `SPGENA,1,FALSE`; `FORMAT`; `RESET`, reopen | Back to defaults |
 
 ## T3 Readback trip (observational)
