@@ -315,7 +315,7 @@ Load and stability:
 | ID | Steps | Expected |
 |----|-------|----------|
 | T8.17 | Re-enable slot 0 (`io.gsc`) at `STINT,Script0,10`. Send `GVER` 200 times in a row | All 200 replies correct, none mixed up |
-| T8.18 | `TSTOPALL`; `GTENA,Update`; `TSTARTALL` | ACK; `TRUE` (Update is protected); ACK. Note `TSTARTALL` also starts every loaded script slot; T8.19 clears them |
+| T8.18 | `TSTOPALL`; `GTENA,Update`; `TSTARTALL` | ACK with a count; `TRUE` (Update is protected); ACK with a count. Each count is the number of threads whose state changed (NOTE them; in this sequence they were `2` and `4`). Note `TSTARTALL` also starts every loaded script slot; T8.19 clears them |
 | T8.19 | `RESET`, reopen; `GSCRIPTST,0` | `FALSE,...` (scripts are RAM only) |
 
 ## T9 Pulse generators and ramp together
