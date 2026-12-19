@@ -281,7 +281,8 @@ debug dbg(&cp);
 // Device scripting (GAACE_Script). Each script slot is a Thread named Script0..Script3 in
 // 'control', so scripts are started, stopped and timed with the thread commands
 // (?TENA,Script0,TRUE / ?TINT,Script0,100). Scripts reach this module's commands through
-// cmd()/cmdf(), see scriptBlocked() for the commands they may not use. Loaded scripts are
+// cmd()/cmdf() (see scriptBlocked() for the commands they may not use) and through the
+// syscalls in scriptSyscalls[]. Loaded scripts are
 // held in RAM only and are lost at reset. Must be declared after cp and control.
 threadCommands tcmds(&cp, &control);
 GAACEScript::ScriptRuntime scripts(&cp, &control);
@@ -895,6 +896,109 @@ void processDatagrams(void)
   }
 }
 
+// ============================================================================================
+// Script syscalls
+//
+// Direct functions for scripts, faster than cmd()/cmdf() because nothing is formatted or
+// parsed. gsc.py reads this table from the device (GSYSCALLS) so scripts need no declarations.
+// A syscall's id is its index: only ever append to scriptSyscalls[], inserting or reordering
+// changes the table hash and the device then refuses scripts compiled against the old table.
+//
+// Numbering matches the host commands: DC bias channel 1-4, FET switch 1-2, digital input
+// 1-4 = Q,R,S,T and digital output 1-4 = A,B,C,D. Bad arguments are ignored and return 0
+// (din returns -1). Arguments are untyped: a float argument must be written as a float in
+// the script (50.0, not 50).
+// ============================================================================================
+
+static inline int32_t floatBits(float f) { int32_t b; memcpy(&b, &f, sizeof(b)); return b; }
+static inline float   bitsFloat(int32_t b) { float f; memcpy(&f, &b, sizeof(f)); return f; }
+
+// Reads a float argument. Rejects values that are not finite or are tiny but not zero, which
+// is what an int looks like when read as a float (set_dcb(1, 50) instead of set_dcb(1, 50.0)).
+static bool floatArg(int32_t bits, float *v)
+{
+  float f = bitsFloat(bits);
+  if(!isfinite(f)) return false;
+  if((f != 0) && (fabsf(f) < 1e-30f)) return false;
+  *v = f;
+  return true;
+}
+
+static inline bool inRange(int32_t v, int32_t lo, int32_t hi) { return (v >= lo) && (v <= hi); }
+
+// now_ms(): milliseconds since reset. Wraps after 24.8 days, so compare differences.
+static int32_t sys_now_ms(int32_t *args, uint8_t argc)
+{
+  (void)args; (void)argc;
+  return (int32_t)millis();
+}
+
+// din(n): digital input n (1-4 = Q,R,S,T) state 0|1, or -1 for a bad n.
+static int32_t sys_din(int32_t *args, uint8_t argc)
+{
+  (void)argc;
+  if(!inRange(args[0], 1, 4)) return -1;
+  return digitalRead(Dins[args[0] - 1]);
+}
+
+// dout(n, state): sets digital output n (1-4 = A,B,C,D) to 0|1. Returns 1 if done.
+static int32_t sys_dout(int32_t *args, uint8_t argc)
+{
+  (void)argc;
+  if(!inRange(args[0], 1, 4) || !inRange(args[1], 0, 1)) return 0;
+  digitalWrite(Douts[args[0] - 1], args[1]);
+  return 1;
+}
+
+// fet(sw, on): turns FET switch sw (1-2) on (1) or off (0). Returns 1 if done.
+static int32_t sys_fet(int32_t *args, uint8_t argc)
+{
+  (void)argc;
+  if(!inRange(args[0], 1, 2) || !inRange(args[1], 0, 1)) return 0;
+  setFET(args[0] - 1, args[1] == 1);
+  return 1;
+}
+
+// readback(ch): filtered voltage readback of DC bias channel ch (1-4), float. 0.0 for a bad ch.
+static int32_t sys_readback(int32_t *args, uint8_t argc)
+{
+  (void)argc;
+  if(!inRange(args[0], 1, 4)) return floatBits(0.0f);
+  return floatBits(DCBrb[args[0] - 1]);
+}
+
+// set_dcb(ch, volts): sets the DC bias channel ch (1-4) setpoint, -250.0 to 250.0, like SDCBS.
+// The Update thread writes it to the DAC within 100 mS. Returns 1 if done.
+static int32_t sys_set_dcb(int32_t *args, uint8_t argc)
+{
+  float v;
+  (void)argc;
+  if(!inRange(args[0], 1, 4) || !floatArg(args[1], &v)) return 0;
+  if((v < -250.0f) || (v > 250.0f)) return 0;
+  dcbs.DCBV[args[0] - 1] = v;
+  return 1;
+}
+
+// get_dcb(ch): DC bias channel ch (1-4) setpoint, float. 0.0 for a bad ch.
+static int32_t sys_get_dcb(int32_t *args, uint8_t argc)
+{
+  (void)argc;
+  if(!inRange(args[0], 1, 4)) return floatBits(0.0f);
+  return floatBits(dcbs.DCBV[args[0] - 1]);
+}
+
+// Append only, see above.
+static const GAACEScript::SyscallDesc scriptSyscalls[] = {
+  // name        function      argc  returns float
+  {"now_ms",     sys_now_ms,   0,    false},   // id 0
+  {"din",        sys_din,      1,    false},   // id 1
+  {"dout",       sys_dout,     2,    false},   // id 2
+  {"fet",        sys_fet,      2,    false},   // id 3
+  {"readback",   sys_readback, 1,    true },   // id 4
+  {"set_dcb",    sys_set_dcb,  2,    false},   // id 5
+  {"get_dcb",    sys_get_dcb,  1,    true },   // id 6
+};
+
 // Points the command processor's output at sb while serial-over-TWI mode is active and back
 // at USB Serial when it ends. Called from loop(), never while a command is executing, so it
 // cannot be undone by executeLine() restoring the stream it saved.
@@ -935,6 +1039,7 @@ void setup()
   cp.registerCommands(dbg.debugCommands());
   cp.registerCommands(tcmds.threadCmdList());       // TLIST, ?TENA, ?TINT...
   cp.registerCommands(scripts.scriptCmdList());     // SCRIPTLOAD, GSCRIPTST...
+  scripts.registerSyscalls(scriptSyscalls, sizeof(scriptSyscalls) / sizeof(scriptSyscalls[0]));
   dbg.registerDebugFunction(Debug);
 
   SystemThread.setName((char *)"Update");

@@ -103,6 +103,27 @@ Then start it and set its rate with the thread commands: `STENA,Script0,TRUE`, `
 - Over MIPS `TWITALK`, send `SDCBEE,<brd>,FALSE` first (EEPROM emulation off) and `SDCBEE,<brd>,TRUE`
   afterwards. `gsc.py --upload` does not handle `TWITALK` itself.
 
+### Syscalls
+
+Faster than `cmd()`/`cmdf()` because nothing is formatted or parsed. `gsc.py --upload` reads the
+table from the device (`GSYSCALLS`), so scripts need no declarations. Numbering matches the host
+commands.
+
+| Syscall | Returns | Purpose |
+|---------|---------|---------|
+| `now_ms()` | int | Milliseconds since reset (wraps after 24.8 days, compare differences) |
+| `din(n)` | int | Digital input n, 1–4 = Q,R,S,T: 0 or 1, -1 for a bad n |
+| `dout(n, state)` | int | Set digital output n, 1–4 = A,B,C,D, to 0 or 1 |
+| `fet(sw, on)` | int | Turn FET switch 1 or 2 on (1) or off (0) |
+| `readback(ch)` | float | Filtered voltage readback, DC bias channel 1–4 |
+| `set_dcb(ch, volts)` | int | Set DC bias channel 1–4 setpoint, -250.0 to 250.0 (like `SDCBS`) |
+| `get_dcb(ch)` | float | DC bias channel 1–4 setpoint |
+
+Setters return 1 when done and 0 for a bad argument. Float readers return 0.0 for a bad channel.
+Syscall arguments are untyped, so write voltages as floats: `set_dcb(1, 50.0)`. `set_dcb(1, 50)` is
+refused. The table is append-only: inserting or reordering entries changes its hash, and the device
+then refuses scripts compiled against the old table.
+
 ## TWI (MIPS bus) interface
 
 The module is an I2C slave (default address 0x54). Because MIPS expects a serial EEPROM, one address emulates it:
