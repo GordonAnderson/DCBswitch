@@ -24,7 +24,9 @@ Which module
   1-2: they name outputs on the same module.
 
 Changing settings
-  Type a value and press Return to send it. Changes go to the module's RAM
+  Type a value and press Return to send it. Selectors (inputs, edges,
+  outputs) are lists that send as soon as you pick an entry; the "-" entry
+  does nothing. Changes go to the module's RAM
   only. MIPS cannot save them to the module's flash, so at power up the
   module starts with its own saved settings. Keep your settings in a method
   file ("Save method" / "Load method"). To change the module's power up

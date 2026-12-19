@@ -9,7 +9,9 @@ Connecting
   been renamed with SNAME, edit "Define,SYS,DCBswitch" in the cfg file.
 
 Changing settings
-  Type a value and press Return to send it. Settings are kept only in RAM
+  Type a value and press Return to send it. Selectors (inputs, edges,
+  outputs) are lists that send as soon as you pick an entry; the "-" entry
+  does nothing. Settings are kept only in RAM
   until you press "Save to flash". "Restore flash" reloads the saved
   settings; it never turns the HV supply on and it stops the pulse and ramp
   generators.
@@ -70,15 +72,21 @@ Ramp tab
   Period            length of one ramp cycle, mS.
   Cycles            number of cycles per start.
   Ramp 1 / 2        Enable, the DC bias output it drives (DCB ch) and its
-                    Points: time in mS then volts, repeated for up to 10
-                    points, separated by commas, for example
-                    0,0,1000,100,3000,100,4000,0
-                    Times must increase. Press Return to send.
-  Plot ramp         previews both ramps over one period. Before the first
+                    Points table: one point per row, time in mS then volts,
+                    up to 10 rows. Times must increase (0 to 10000 mS),
+                    volts -250 to 250. Blank rows are ignored.
+  Read from module  fills both tables from the module. Runs once when the
+                    panel loads.
+  Send to module    checks both tables and sends them. Nothing is sent if
+                    either table has an error; an empty table is not sent.
+                    Editing a table changes nothing until you press this.
+  Status            result of the last read, send or plot.
+  Plot ramp         previews both tables over one period. Before the first
                     point the module leaves the output at its previous
                     value; the preview shows the first point's value.
-  Note: method files do not store the ramp points. Keep them on the module
-  with "Save to flash".
+  Note: method files store the tables. "Load method" fills the tables but
+  does not send them: press "Send to module" after loading. Keep the ramps
+  on the module with "Save to flash".
 
 Digital IO tab
   Outputs A-D can be set here. A pulse generator using an output as its

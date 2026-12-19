@@ -373,8 +373,10 @@ Use the bare Teensy with the jumpers from Setup.
 | T11.3 | Type 25 in CH1 and press Return | `GDCBS,1` = `25.00` |
 | T11.4 | Supply ON, Start on Generator 1, Start on the ramp, then Save method. Press All off. Load method | After All off: supply off, generators and ramp stopped. After Load method: CH1 is 25 again, but the supply, generators and ramp stay off |
 | T11.5 | Digital IO tab: check Output B | Input Q shows 1 (jumper J1) |
-| T11.6 | Ramp tab: Points 1 = `0,0,1000,100,3000,100,4000,0`, Return, Period 5000, Return, Plot ramp | Plot shows a trapezoid rising to 100 V at 1 s and back to 0 at 4 s |
+| T11.6 | Ramp tab: the tables were filled from the module when the panel loaded (T11.4 left defaults). In the Ramp 1 table enter rows 0,0 / 1000,100 / 3000,100 / 4000,0 (time, voltage), set Period 5000 and press Return, press Send to module, then Plot ramp. Check `GRAMP,1` in MIPS comms. Then enter 500 as the time in row 3 and press Send to module | Status starts with `Ramp 1 sent (4 points)`; `GRAMP,1` = `0.00,0.00,1000.00,100.00,3000.00,100.00,4000.00,0.00`; the plot shows a trapezoid rising to 100 V at 1 s and back to 0 at 4 s. After the bad edit the status says `Ramp 1 row 3: times must increase` and `GRAMP,1` is unchanged |
+| T11.6a | Clear the Ramp 1 table, press Read from module | The table shows the four points again |
 | T11.7 | Right-click the panel > This control panel help | Help text opens |
+| T11.8 | Selectors are combo boxes. In MIPS comms send `SPGTRG,1,R`, `SPGTRGL,1,FALLING`, `SPGTRGO,1,C`, `SRPTRG,S`, then reload `panel/DCBswitch.cfg`. Check the module, then the boxes. Pick Trig in = T on Generator 1, then pick `-` | After the reload the module still has `R`, `FALLING`, `C`, `S` (`GPGTRG,1`, `GPGTRGL,1`, `GPGTRGO,1`, `GRPTRG`), and the boxes show them. Picking T: `GPGTRG,1` = `T`. Picking `-`: `GPGTRG,1` still `T` |
 
 ## T12 MIPS system panel (manual, optional, needs a MIPS controller)
 
@@ -390,6 +392,7 @@ report. Mark T12 SKIPPED if there is no MIPS controller.
 | T12.4 | Check Switch 1 on, then uncheck it | `GDCBSSW,1` gives `1`, then `0` |
 | T12.5 | Digital IO tab: check Output B (jumper J1 fitted) | Input Q shows 1 |
 | T12.6 | Supply ON, Start on Generator 1, Save method, All off, Load method | After All off the supply is off and generator 1 is stopped. After Load method CH1 is 25 again and the supply and generator stay off |
+| T12.7 | In MIPS comms send `SPGTRG,1,R` and `SPGTRGL,1,FALLING`, then reload `panel/DCBswitch_MIPS.cfg`. Pick Trig in = T on Generator 1, then `-` | After the reload `GPGTRG,1` = `R`, `GPGTRGL,1` = `FALLING` and the boxes show them. After T: `GPGTRG,1` = `T`; after `-` still `T` |
 
 ## Finish
 
