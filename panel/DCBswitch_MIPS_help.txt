@@ -1,0 +1,102 @@
+DCBswitch MIPS system control panel
+===================================
+
+Connecting
+  Connect to the MIPS system in the MIPS app, then Tools > Load
+  configuration... > DCBswitch_MIPS.cfg. The MIPS controller relays every
+  command to the DCBswitch module over TWI. The panel finds the system by
+  name: the default is MIPS (GNAME on the MIPS controller). If the system has
+  another name, edit "Define,SYS,MIPS" in the cfg file.
+  The DCBswitch module needs firmware V1.3 or later.
+
+Which module
+  This panel controls the first DCBswitch in the system (module 1). MIPS
+  numbers the channels of a second module after the first:
+                      module 1     module 2
+    DC bias           1-4          5-8
+    FET switches      1-2          3-4
+    Pulse generators  1-2          3-4
+    Digital IO        module 1     module 2   (SDCBSIO / GDCBSIO)
+  For a module 2 panel, copy the cfg file and change those numbers in the
+  command fields: for example GDCBS_1 becomes GDCBS_5, SPGENA_1_TRUE becomes
+  SPGENA_3_TRUE and GDCBSIO_1_Q becomes GDCBSIO_2_Q. Also change the AllOff
+  script. The pulse generator "DCB ch" and "FET out" values stay 1-4 and
+  1-2: they name outputs on the same module.
+
+Changing settings
+  Type a value and press Return to send it. Changes go to the module's RAM
+  only. MIPS cannot save them to the module's flash, so at power up the
+  module starts with its own saved settings. Keep your settings in a method
+  file ("Save method" / "Load method"). To change the module's power up
+  settings, connect it by USB and use the standalone panel (DCBswitch.cfg)
+  and "Save to flash".
+
+Turning things on
+  The HV supply and the pulse generators are started and stopped only with
+  buttons. Buttons are not stored in method files, so "Load method" restores
+  settings but never turns anything on. At power up the supply, pulse
+  generators and ramp generator are always off.
+
+  All off: turns the HV supply off, stops both pulse generators, turns both
+  FET switches off and sets outputs A-D low.
+
+HV status light
+  Red = HV supply on, green = HV supply off.
+
+DC bias tab
+  Supply ON / OFF   HV power supply.
+  Supply            supply state reported by the module, TRUE = on.
+  Readback trip     when checked the supply turns off if any output readback
+                    differs from its setpoint by more than 5 V (after a 5 s
+                    settling time following any change). The box does not
+                    read the module's state when the panel loads (see
+                    "MIPS firmware faults"); click it or load a method to set
+                    it.
+  CH1-CH4           setpoint (left, -250 to 250 V) and readback (right). MIPS
+                    reads the readbacks from the module every 100 mS.
+  Switch 1 / 2 on   FET switch state. Switch 1 selects between CH1 and CH2,
+                    switch 2 between CH3 and CH4.
+  Follow 1 / 2      0 = off, or Q R S T: the switch follows that input.
+
+Pulse gen tab
+  Stop a generator before changing its settings.
+  Start / Stop      enable or disable the generator. Enabled shows the
+                    setting held by MIPS, not a live reading from the module.
+  Re-trigger        re-arm automatically after each sequence.
+  Arm in            0 = none, or Q R S T. The generator waits for this input
+                    before it accepts triggers.
+  Arm edge          CHANGE, RISING or FALLING.
+  Trig in           0 = none (pulse as soon as armed), or Q R S T.
+  Trig edge         CHANGE, RISING or FALLING.
+  Skip              number of triggers ignored before pulsing.
+  Delay             trigger to first pulse, uS.
+  Width             pulse width, uS. 0 = no pulse output.
+  Period            time between pulses, uS.
+  Pulses            pulses per trigger.
+  Trig out          0 = none, or digital output A B C D driven high during
+                    each pulse.
+  FET out           0 = none, or FET switch 1 or 2 turned on during each
+                    pulse.
+  DCB ch            0 = none, or DC bias output 1-4 switched to Pulse V
+                    during each pulse.
+  Pulse V           voltage of DCB ch during the pulse.
+
+Digital IO tab
+  Outputs A-D can be set here. A pulse generator using an output as its
+  Trig out drives it while it runs. Inputs Q-T show the input states.
+
+Not available through MIPS
+  The ramp generator, device scripts, calibration and saving to flash have
+  no MIPS commands. Use them over USB with the standalone panel.
+  A device script saved on the module with AUTORUN still starts at power up
+  in a MIPS system. Check with GSCRIPTSAVED over USB before installing a
+  module in a MIPS system.
+
+MIPS firmware faults (MIPS controller firmware, not the DCBswitch)
+  PDCBSSW (pulse a FET switch) is not on this panel. MIPS passes its
+  arguments as numbers to a function that expects text, and it sends the
+  switch number 0-based where the module expects 1 or 2. Do not use it.
+  GDCBSRBTST does not return the readback trip state. MIPS sends the TWI
+  code that the module answers with the four readback voltages (MIPS uses
+  that code itself to read the readbacks), so the reply is not TRUE/FALSE.
+  SDCBSRBTST works.

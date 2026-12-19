@@ -44,7 +44,7 @@ revision, so pin them (`repo.git#<tag-or-commit>`) before a release.
 | `src/Hardware.cpp`, `include/Hardware.h` | DAC/ADC update helpers for the AD5592 |
 | `src/TWIext.cpp`, `include/TWIext.h` | Helpers to read/write multi-byte values on the TWI interface |
 | `firmware/` | Release firmware, `DCBswitch_V<version>.hex` |
-| `panel/` | MIPS host app control panel for standalone use, with its help file |
+| `panel/` | MIPS host app control panels with help files: `DCBswitch.cfg` (standalone, USB) and `DCBswitch_MIPS.cfg` (module in a MIPS system) |
 | `TEST_PLAN.md` | Bare Teensy 4.0 hardware test plan |
 
 ## Release firmware
@@ -64,6 +64,22 @@ generators, the ramp generator, digital IO and the script slots, with an HV stat
 "All off" button. The HV supply, generators and scripts are started only with buttons, which are not
 stored in method files, so loading a method never turns anything on. The module must be named
 `DCBswitch` (its default); otherwise edit the `Define,SYS` line.
+
+## MIPS control panel (MIPS system)
+
+`panel/DCBswitch_MIPS.cfg` is the panel for a DCBswitch installed in a MIPS system. The host app
+talks to the MIPS controller, which relays the MIPS `DCBS`/`PG` commands to the module over TWI.
+Connect to the MIPS system, load the file and keep `DCBswitch_MIPS_help.txt` beside it. It covers the
+HV supply, DC bias outputs, FET switches, both pulse generators and digital IO for module 1, with
+the same HV light, "All off" button and button-only start design as the standalone panel. The
+system must be named `MIPS` (the default); otherwise edit the `Define,SYS` line. The help file
+explains how to make a module 2 panel (channels 5-8, switches and generators 3-4).
+
+MIPS has no commands for the ramp generator, scripts, calibration or saving to the module's flash,
+so those are left out; use USB and the standalone panel. Two MIPS controller firmware faults keep
+controls off this panel: `PDCBSSW` passes its arguments as numbers to a text handler and sends a
+0-based switch number, and `GDCBSRBTST` uses the TWI code the module answers with the readback
+voltages, so it does not return TRUE/FALSE.
 
 ## Hardware (Teensy 4.0 pins)
 

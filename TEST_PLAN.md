@@ -376,6 +376,21 @@ Use the bare Teensy with the jumpers from Setup.
 | T11.6 | Ramp tab: Points 1 = `0,0,1000,100,3000,100,4000,0`, Return, Period 5000, Return, Plot ramp | Plot shows a trapezoid rising to 100 V at 1 s and back to 0 at 4 s |
 | T11.7 | Right-click the panel > This control panel help | Help text opens |
 
+## T12 MIPS system panel (manual, optional, needs a MIPS controller)
+
+Run only if the user has a MIPS controller with the DCBswitch on its TWI bus (MIPS detects it at
+power up). Claude cannot drive the MIPS host app: give these steps to the user and record what they
+report. Mark T12 SKIPPED if there is no MIPS controller.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T12.1 | In the MIPS app connect to the MIPS system, Tools > Load configuration... > `panel/DCBswitch_MIPS.cfg` | Panel loads with three tabs and no error. Setpoints and readbacks fill in; the supply stays off |
+| T12.2 | Press Supply ON, then Supply OFF | HV light turns red, then green. `GDCBSPWR,1` in MIPS comms gives `TRUE`, then `FALSE` |
+| T12.3 | Type 25 in CH1 and press Return | `GDCBS,1` = `25.00`; the CH1 readback follows on a powered module |
+| T12.4 | Check Switch 1 on, then uncheck it | `GDCBSSW,1` gives `1`, then `0` |
+| T12.5 | Digital IO tab: check Output B (jumper J1 fitted) | Input Q shows 1 |
+| T12.6 | Supply ON, Start on Generator 1, Save method, All off, Load method | After All off the supply is off and generator 1 is stopped. After Load method CH1 is 25 again and the supply and generator stay off |
+
 ## Finish
 
 Write `TEST_RESULTS.md` with: date, Teensy port, firmware commit (`git rev-parse --short HEAD`),
