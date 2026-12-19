@@ -590,12 +590,18 @@ void pulseGenEnable(int ch)
   dinFor(pg.armTrig)->attach(pg.armLevel, armISRs[ch]);
 }
 
-// Called from loop() when pulse generator ch has been disabled. Stops it and returns its
-// outputs to the inactive state in case it was disabled in the middle of a pulse.
+// Stops pulse generator ch and returns its outputs to the inactive state, in case it was
+// stopped in the middle of a pulse. Called from loop() when a generator is disabled, and from
+// Restore(). The DC bias output is set to its current setpoint, and every DAC is rewritten by
+// the next Update() in case the output channel was changed while the generator ran.
 static void pulseGenDisable(int ch)
 {
+  PulseGen &pg = dcbs.PG[ch];
+
   pulseGenStop(ch);
+  if(pg.outputCh != 0) DACrawLow[ch] = Value2Counts(dcbs.DCBV[pg.outputCh-1], &dcbs.DCBctrl[pg.outputCh-1]);
   pulseOutputs(ch, false);
+  state.update = true;
 }
 
 // True when pulse generator ch is enabled and drives a DC bias channel directly.
@@ -1270,8 +1276,9 @@ void SaveSettings(void)
 
 // Loads calibration data and settings from flash. Returns true if a valid settings
 // record (matching SIGNATURE) was found and applied. Nothing that drives the outputs is
-// restored: the HV supply, the pulse generator enables and the ramp generating flag keep
-// their current state (off at boot), so they only start on an explicit command.
+// started: the HV supply and the ramp generating flag keep their current state (off at boot),
+// and both pulse generators are left disabled, so a running generator stops (loop() returns
+// its outputs to idle). They only start again on an explicit command.
 bool Restore(void)
 {
   static DCBswitch dcb;
@@ -1290,7 +1297,13 @@ bool Restore(void)
   systemData.close();
   if(dcb.Signature != SIGNATURE) return false;
   dcb.pwrEnable = dcbs.pwrEnable;   // Never enable the supply from saved settings
-  for(int i = 0; i < 2; i++) dcb.PG[i].enable = dcbs.PG[i].enable;
+  for(int i = 0; i < 2; i++)
+  {
+    // Stop running pulse generators with their current settings, which say which outputs
+    // they are driving, before the saved settings replace them
+    if(dcbs.PG[i].enable) pulseGenDisable(i);
+    dcb.PG[i].enable = false;
+  }
   dcb.ramps.generating = dcbs.ramps.generating;
   dcbs = dcb;
   return true;

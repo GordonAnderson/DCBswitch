@@ -148,7 +148,8 @@ readbacks never match a non-zero setpoint).
 | T2.8 | `GPGENA,1`; `DEBUG`; `GRPENA` | `FALSE`; `not`; `FALSE` (generators not restored) |
 | T2.9 | `GDCBS,2`; `GPGWDTH,1`; `GRBTST`; `GRPPER` | `42.00`; `12345`; `FALSE`; `10000.00` (other settings restored) |
 | T2.10 | `SDCPWR,ON`; `RESTORE`; `GDCPWR` | ACK; ACK; `ON` (`RESTORE` leaves the supply state alone) |
-| T2.11 | `SPGENA,1,TRUE`; `RESTORE`; `GPGENA,1` | ACK; ACK; `TRUE` (left alone, not turned off) |
+| T2.11 | `SPGENA,1,TRUE`; `RESTORE`; `GPGENA,1` | ACK; ACK; `FALSE` (`RESTORE` stops pulse generators) |
+| T2.11a | T5 common setup, then `SPGWDTH,1,5000000` and `SPGTRGO,1,D` (the saved settings use output A). `SPGENA,1,TRUE`, trigger (`SDIO,B,0`, `SDIO,B,1`), at 1 s `GDIO,D` = 1, then `RESTORE`; at +0.3 s `GDIO,D`, `GDIO,A`, `GPGENA,1`, `GPGTRGO,1` | `0`, `0` (stopped mid-pulse, the output it was driving is back to idle even though the restored settings name a different one); `FALSE`; `A`. Then `SDIO,B,0` |
 | T2.12 | `SDCPWR,OFF`; `SPGENA,1,FALSE`; `FORMAT`; `RESET`, reopen | Back to defaults |
 
 ## T3 Readback trip (observational)

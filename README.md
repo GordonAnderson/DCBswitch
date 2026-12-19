@@ -141,7 +141,7 @@ The module is an I2C slave (default address 0x54). Because MIPS expects a serial
 
 ## Safety notes
 
-- The HV supply, pulse generators and ramp generator are off at boot. `RESTORE` and the boot-time restore never change whether they are on, even if settings were saved with them on; only an explicit command (`SDCPWR,ON`, `SPGENA`, `SRPENA` or the MIPS equivalent) starts them. If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
+- The HV supply, pulse generators and ramp generator are off at boot, even if settings were saved with them on. `RESTORE` leaves the supply and ramp generator as they are and stops any running pulse generator. Only an explicit command (`SDCPWR,ON`, `SPGENA`, `SRPENA` or the MIPS equivalent) starts them. If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
 - Pulse generator and ramp settings are applied immediately; keep outputs disconnected when experimenting.
 
 ## Known issues / to review
