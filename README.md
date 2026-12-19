@@ -1,7 +1,8 @@
 # DCBswitch
 
 Firmware for the **DCBswitch** MIPS module (Teensy 4.0), built with PlatformIO.
-Ported from the Arduino IDE. Current version: **1.2** (Sept 2, 2024).
+Ported from the Arduino IDE. Current version: **1.3** (Dec 19, 2026). Release builds are in
+[firmware/](firmware/).
 
 The module can run inside a MIPS system (over the TWI/I2C bus) or standalone
 (commands over USB serial).
@@ -42,7 +43,27 @@ revision, so pin them (`repo.git#<tag-or-commit>`) before a release.
 | `src/DIN.cpp`, `include/DIN.h` | Digital input class: one pin interrupt fanning out to several callbacks |
 | `src/Hardware.cpp`, `include/Hardware.h` | DAC/ADC update helpers for the AD5592 |
 | `src/TWIext.cpp`, `include/TWIext.h` | Helpers to read/write multi-byte values on the TWI interface |
-| `src/DCBswitchV1.1.hex` | Prebuilt V1.1 firmware (historical) |
+| `firmware/` | Release firmware, `DCBswitch_V<version>.hex` |
+| `panel/` | MIPS host app control panel for standalone use, with its help file |
+| `TEST_PLAN.md` | Bare Teensy 4.0 hardware test plan |
+
+## Release firmware
+
+`firmware/` holds one `.hex` per release, named with its version (`DCBswitch_V1.3.hex`). Flash one
+without PlatformIO using the [Teensy Loader](https://www.pjrc.com/teensy/loader.html): File > Open
+HEX File, then press the button on the Teensy. To make a release, update `Version` and the version
+history in `src/DCBswitch.cpp`, build with `pio run`, and copy `.pio/build/teensy40/firmware.hex`
+to `firmware/DCBswitch_V<version>.hex`.
+
+## MIPS control panel (standalone)
+
+`panel/DCBswitch.cfg` is a control panel for the MIPS host app when the module is used standalone
+over USB. Connect to the DCBswitch in the MIPS app, then Tools > Load configuration... and pick the
+file; keep `DCBswitch_help.txt` beside it. Tabs cover the DC bias outputs and HV supply, both pulse
+generators, the ramp generator, digital IO and the script slots, with an HV status light and an
+"All off" button. The HV supply, generators and scripts are started only with buttons, which are not
+stored in method files, so loading a method never turns anything on. The module must be named
+`DCBswitch` (its default); otherwise edit the `Define,SYS` line.
 
 ## Hardware (Teensy 4.0 pins)
 

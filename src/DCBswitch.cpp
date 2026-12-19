@@ -78,8 +78,25 @@
 //    - Added EEPROM emulation and commands using one TWI address
 //    - Added TWI talk support
 //    - Added commands to change TWI address
-//  Unreleased
+//  V1.3, Dec 19, 2026
+//    - Ported from the Arduino IDE to PlatformIO, refactored and commented
+//    - Fixed: disabling a pulse generator now stops it and returns its outputs to idle,
+//      previously an armed generator still fired on the next trigger
+//    - Fixed: pulse trigger input is released when the trigger delay is 0
+//    - Fixed: pulse width timing correction no longer changes the width setting
+//    - Fixed: re-enabling the ramp generator left it attached to an old trigger input
+//    - Fixed: TWI SET_DCBS_SWFOL accepted 'U', indexing past the input table
+//    - Fixed: CALCH refuses two equal measured voltages instead of dividing by zero
+//    - Fixed: serial-over-TWI bytes could be lost while a command ran through executeLine()
+//    - Fixed: five IntervalTimers were needed but the Teensy 4.0 has four; the ramp
+//      generator now runs without one
+//    - Restore (boot and RESTORE) never turns on the HV supply and stops the pulse and
+//      ramp generators, so outputs only start on an explicit command
 //    - Added GAACE_Script device scripting (4 script slots) and GAACE_Core thread commands
+//    - Added script syscalls: now_ms, din, dout, fet, readback, set_dcb, get_dcb
+//    - Added saving scripts to flash (SCRIPTSAVE, SCRIPTRESTORE, SCRIPTERASE,
+//      GSCRIPTSAVED), reloaded stopped at boot unless saved with AUTORUN
+//    - CALCH, SAVE, FORMAT, PSW and the script save commands are refused from scripts
 //
 // Gordon Anderson
 //
@@ -105,7 +122,7 @@
 #include "DIN.h"
 #include "TWIext.h"
 
-const char *Version = "DCBswitch, version 1.2 Sept 2, 2024";
+const char *Version = "DCBswitch, version 1.3 Dec 19, 2026";
 
 // ============================================================================================
 // Settings and runtime state

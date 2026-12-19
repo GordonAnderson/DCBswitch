@@ -1,0 +1,107 @@
+DCBswitch standalone control panel
+==================================
+
+Connecting
+  Connect the DCBswitch by USB and connect to it in the MIPS app before
+  loading this panel, then Tools > Load configuration... > DCBswitch.cfg.
+  The panel needs DCBswitch firmware V1.3 or later (GVER). It finds the
+  module by name: the default name is DCBswitch (GNAME). If the module has
+  been renamed with SNAME, edit "Define,SYS,DCBswitch" in the cfg file.
+
+Changing settings
+  Type a value and press Return to send it. Settings are kept only in RAM
+  until you press "Save to flash". "Restore flash" reloads the saved
+  settings; it never turns the HV supply on and it stops the pulse and ramp
+  generators.
+
+Turning things on
+  The HV supply, the pulse generators, the ramp generator and device scripts
+  are started and stopped only with buttons. Buttons are not stored in method
+  files, so "Load method" restores settings but never turns anything on.
+  At power up the supply, pulse generators and ramp generator are always off.
+
+  All off: stops every script, turns the HV supply off, stops both pulse
+  generators and the ramp, turns both FET switches off and sets outputs A-D
+  low.
+
+HV status light
+  Red = HV supply on, green = HV supply off.
+
+DC bias tab
+  Supply ON / OFF   HV power supply.
+  Supply            supply state reported by the module.
+  Readback trip     when checked the supply turns off if any output readback
+                    differs from its setpoint by more than 5 V (after a 5 s
+                    settling time following any change).
+  CH1-CH4           setpoint (left, -250 to 250 V) and readback (right).
+  Switch 1 / 2 on   FET switch state. Switch 1 selects between CH1 and CH2,
+                    switch 2 between CH3 and CH4.
+  Follow 1 / 2      0 = off, or Q R S T: the switch follows that input.
+  Pulse 1 / 2       type a width in uS (1-10000) and press Return to invert
+                    the switch for that time.
+
+Pulse gen tab
+  Stop a generator before changing its settings.
+  Start / Stop      enable or disable the generator. Enabled shows its state.
+                    A generator that is not re-triggerable disables itself
+                    after its pulses.
+  Re-trigger        re-arm automatically after each sequence.
+  Arm in            0 = none, or Q R S T. The generator waits for this input
+                    before it accepts triggers.
+  Arm edge          CHANGE, RISING or FALLING.
+  Trig in           0 = none (pulse as soon as armed), or Q R S T.
+  Trig edge         CHANGE, RISING or FALLING.
+  Skip              number of triggers ignored before pulsing.
+  Delay             trigger to first pulse, uS.
+  Width             pulse width, uS. 0 = no pulse output.
+  Period            time between pulses, uS.
+  Pulses            pulses per trigger.
+  Trig out          0 = none, or digital output A B C D driven high during
+                    each pulse.
+  FET out           0 = none, or FET switch 1 or 2 turned on during each
+                    pulse.
+  DCB ch            0 = none, or DC bias output 1-4 switched to Pulse V
+                    during each pulse.
+  Pulse V           voltage of DCB ch during the pulse.
+
+Ramp tab
+  Start / Stop      start or stop the ramp generator. With Trig in 0 the
+                    ramp starts at once; with Q R S T it starts on that input.
+  Period            length of one ramp cycle, mS.
+  Cycles            number of cycles per start.
+  Ramp 1 / 2        Enable, the DC bias output it drives (DCB ch) and its
+                    Points: time in mS then volts, repeated for up to 10
+                    points, separated by commas, for example
+                    0,0,1000,100,3000,100,4000,0
+                    Times must increase. Press Return to send.
+  Plot ramp         previews both ramps over one period. Before the first
+                    point the module leaves the output at its previous
+                    value; the preview shows the first point's value.
+  Note: method files do not store the ramp points. Keep them on the module
+  with "Save to flash".
+
+Digital IO tab
+  Outputs A-D can be set here. A pulse generator using an output as its
+  Trig out drives it while it runs. Inputs Q-T show the input states.
+
+Scripts tab
+  The DCBswitch has four device script slots (GAACE_Script). Write and
+  upload scripts on the PC with gsc.py from the GAACE_Script repository:
+    python3 tools/gsc.py myscript.gsc --upload <port> --slot 0
+  Close or disconnect the MIPS app from the port while uploading.
+  Start / Stop      run or stop the slot. Running shows its state.
+  Status            loaded TRUE or FALSE, then the last result
+                    (1 = finished normally).
+  Saved             the flash copy: NONE, or OK (or STALE: compiled for
+                    different firmware) followed by autorun, interval mS and
+                    size in bytes.
+  To keep a script in flash type in MIPS comms:
+    SCRIPTSAVE,<slot>            reloaded stopped at power up
+    SCRIPTSAVE,<slot>,AUTORUN    starts on its own at power up; only for
+                                 scripts that are safe to run unattended
+    SCRIPTERASE,<slot>           delete the flash copy
+  Set how often a script runs with STINT,Script<slot>,<mS>.
+
+Calibration
+  Calibrate a DC bias channel from MIPS comms with CALCH,<channel>; it asks
+  for two measured voltages. Press "Save to flash" afterwards.

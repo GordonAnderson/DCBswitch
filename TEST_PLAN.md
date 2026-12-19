@@ -111,7 +111,7 @@ Start from default settings.
 | ID | Steps | Expected |
 |----|-------|----------|
 | T0.1 | `FORMAT`, then `RESET`, reopen | ACK for `FORMAT` |
-| T0.2 | `GVER` | `DCBswitch, version 1.2 Sept 2, 2024` |
+| T0.2 | `GVER` | `DCBswitch, version 1.3 Dec 19, 2026` |
 | T0.3 | `GDCPWR`; `DIN,5` | `OFF`; `HIGH` |
 | T0.4 | `GPGENA,1`; `GPGENA,2`; `GRPENA`; `DEBUG` | `FALSE`; `FALSE`; `FALSE`; `not` |
 
@@ -360,6 +360,21 @@ b = cmd("SCRIPTERASE", 0);
 c = cmd("SCRIPTRESTORE", 0);
 if (a == 0) { if (b == 0) { if (c == 0) { set_dcb(1, 4.0); } } }
 ```
+
+## T11 Control panel (manual, needs the MIPS host app)
+
+Claude cannot drive the MIPS host app. Give these steps to the user and record what they report.
+Use the bare Teensy with the jumpers from Setup.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T11.1 | `FORMAT`, `RESET`. In the MIPS app connect to the Teensy over USB, Tools > Load configuration... > `panel/DCBswitch.cfg` | Panel loads with five tabs and no error. Setpoint fields fill with the module's values; nothing changes on the module (`GPGTRG,1` still `Q`, `GDCPWR` still `OFF`) |
+| T11.2 | Press Supply ON, then Supply OFF | HV light turns red and the message says `HV supply ON`, then green and `HV supply off` |
+| T11.3 | Type 25 in CH1 and press Return | `GDCBS,1` = `25.00` |
+| T11.4 | Supply ON, Start on Generator 1, Start on the ramp, then Save method. Press All off. Load method | After All off: supply off, generators and ramp stopped. After Load method: CH1 is 25 again, but the supply, generators and ramp stay off |
+| T11.5 | Digital IO tab: check Output B | Input Q shows 1 (jumper J1) |
+| T11.6 | Ramp tab: Points 1 = `0,0,1000,100,3000,100,4000,0`, Return, Period 5000, Return, Plot ramp | Plot shows a trapezoid rising to 100 V at 1 s and back to 0 at 4 s |
+| T11.7 | Right-click the panel > This control panel help | Help text opens |
 
 ## Finish
 
