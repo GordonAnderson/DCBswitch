@@ -1,6 +1,6 @@
 # DCBswitch bare Teensy 4.0 test plan
 
-Hardware test plan for branch `refactor-and-fixes` (commit `18d0a6b` or later). Written so Claude
+Hardware test plan for branch `refactor-and-fixes` (the commit that adds script persistence, or later). Written so Claude
 Code on a test machine can run it step by step over USB serial, with a person only needed to plug in
 the board and fit two jumper wires.
 
@@ -13,12 +13,15 @@ The branch changes:
 2. Serial-over-TWI race fix.
 3. GAACE_Script device scripting, thread commands, script syscalls.
 4. `Restore()` no longer turns on the HV supply, pulse generators or ramp generator.
+5. Saving device scripts to flash (`SCRIPTSAVE`, `SCRIPTRESTORE`, `SCRIPTERASE`, `GSCRIPTSAVED`),
+   restored stopped at boot unless saved with `AUTORUN`.
 
 A bare Teensy 4.0 has no AD5592 converter, HV supply or MIPS bus. This plan therefore tests command
 handling, flash save/restore, digital IO, slow-speed pulse and ramp logic, and scripting.
 **Not covered** (needs the DCBswitch board or MIPS): anything over TWI (race fix, EEPROM emulation,
 `TWITALK`, `SET_DCBS_SWFOL` input check), microsecond pulse timing, real voltages, readbacks and
-calibration results.
+calibration results. Two script persistence cases cannot be produced on-device either: a damaged
+file (`BAD`) and a script saved by firmware with a different syscall table (`STALE`).
 
 ## Safety
 
@@ -322,6 +325,36 @@ no pass/fail.
 |----|-------|----------|
 | T9.1 | Start a long ramp (T6.1 settings, `SRPCYC,1000`, `SRPENA,TRUE`). Configure both pulse generators as in T5 with `SPGNUM,n,5`, `SPGPER,n,1000000`, `SPGWDTH,n,300000`, outputs A and D, both triggered by Q. Enable both and trigger | NOTE whether both generators produce their pulses (poll `GDIO,A` and `GDIO,D`) and whether the ramp keeps running (`DEBUG`) |
 | T9.2 | Cleanup: `SRPENA,FALSE`; `SPGENA,1,FALSE`; `SPGENA,2,FALSE`; `FORMAT`; `RESET` | Defaults restored |
+
+## T10 Saving scripts
+
+Uses `io.gsc` from T8 (mirrors input Q onto output C). Start from a clean board.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T10.1 | `FORMAT`; `RESET`, reopen; `GSCRIPTSAVED,0` | ACK; `NONE` |
+| T10.2 | `SCRIPTSAVE,0` (nothing loaded); `SCRIPTSAVE,4`; `SCRIPTSAVE,0,FOO` | NAK each |
+| T10.3 | Upload `io.gsc` to slot 0. `STINT,Script0,250`; `SCRIPTSAVE,0`; `GSCRIPTSAVED,0` | ACK; ACK; `OK,FALSE,250,<bytes>` |
+| T10.4 | `RESET`, reopen. `GSCRIPTST,0`; `GTENA,Script0`; `GTINT,Script0` | `TRUE,0`; `FALSE` (restored stopped); `250` |
+| T10.5 | `SDIO,B,1`, wait 0.5 s, `GDIO,C`; `SDIO,B,0` | `0` (not running) |
+| T10.6 | `STENA,Script0,TRUE`; `SDIO,B,1`, wait 0.5 s, `GDIO,C`; `SDIO,B,0`, wait 0.5 s, `GDIO,C` | ACK; `1`; `0` (the restored script works) |
+| T10.7 | `SCRIPTSAVE,0,AUTORUN`; `GSCRIPTSAVED,0` | ACK; `OK,TRUE,250,<bytes>` |
+| T10.8 | `RESET`, reopen. `GTENA,Script0`; `SDIO,B,1`, wait 0.5 s, `GDIO,C`; `SDIO,B,0` | `TRUE` (autorun); `1` |
+| T10.9 | `SCRIPTRESTORE,0`; `GTENA,Script0` | ACK; `FALSE` (`SCRIPTRESTORE` always leaves it stopped) |
+| T10.10 | Upload `persist.gsc` (below) to slot 2. `STENA,Script2,TRUE`; wait 1 s; `STENA,Script2,FALSE`; `GDCBS,1`; `GSCRIPTSAVED,0` | ACK; ACK; `4.00` (all three NAKed); still `OK,TRUE,250,<bytes>` |
+| T10.11 | `SCRIPTERASE,0`; `GSCRIPTSAVED,0`; `GSCRIPTST,0` | ACK; `NONE`; `TRUE,...` (RAM copy kept) |
+| T10.12 | `SCRIPTRESTORE,0`; `RESET`, reopen; `GSCRIPTST,0` | NAK (nothing saved); `FALSE,...` |
+| T10.13 | Upload `io.gsc` to slot 1, `SCRIPTSAVE,1`; `FORMAT`; `GSCRIPTSAVED,1` | ACK; ACK; `NONE` (`FORMAT` deletes saved scripts) |
+| T10.14 | Cleanup: `SDCBS,1,0`; `RESET` | Defaults, no saved scripts |
+
+Script `persist.gsc`, checks that the persistence commands are refused from scripts:
+
+```
+a = cmd("SCRIPTSAVE", 0);
+b = cmd("SCRIPTERASE", 0);
+c = cmd("SCRIPTRESTORE", 0);
+if (a == 0) { if (b == 0) { if (c == 0) { set_dcb(1, 4.0); } } }
+```
 
 ## Finish
 

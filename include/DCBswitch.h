@@ -221,4 +221,10 @@ void setRPperiod(void);
 void getRPperiod(void);
 void setRPcycl(void);
 void getRPcycl(void);
+
+// Script persistence commands
+void saveScript(void);
+void restoreScript(void);
+void eraseScript(void);
+void getScriptSaved(void);
 #endif

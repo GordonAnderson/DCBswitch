@@ -267,6 +267,11 @@ Command dbsCmds[] =
   {"GRPPER",CMDfunction,0,(void *)getRPperiod,NULL,      "Return ramp period"},
   {"SRPCYC",CMDfunction,1,(void *)setRPcycl,NULL,        "Set ramp number of cycles"},
   {"GRPCYC",CMDfunction,0,(void *)getRPcycl,NULL,        "Return ramp number of cycles"},
+  // Script persistence commands
+  {"SCRIPTSAVE",CMDfunction,-1,(void *)saveScript,NULL,  "Save script slot to flash, slot[,AUTORUN]"},
+  {"SCRIPTRESTORE",CMDfunction,1,(void *)restoreScript,NULL,"Reload script slot from flash (stopped), slot"},
+  {"SCRIPTERASE",CMDfunction,1,(void *)eraseScript,NULL, "Delete script slot's saved copy, slot"},
+  {"GSCRIPTSAVED",CMDfunction,1,(void *)getScriptSaved,NULL,"Return saved copy state, slot"},
   //
   {NULL}
 };
@@ -282,8 +287,8 @@ debug dbg(&cp);
 // 'control', so scripts are started, stopped and timed with the thread commands
 // (?TENA,Script0,TRUE / ?TINT,Script0,100). Scripts reach this module's commands through
 // cmd()/cmdf() (see scriptBlocked() for the commands they may not use) and through the
-// syscalls in scriptSyscalls[]. Loaded scripts are
-// held in RAM only and are lost at reset. Must be declared after cp and control.
+// syscalls in scriptSyscalls[]. SCRIPTSAVE keeps a slot in flash; saved scripts are reloaded
+// at boot stopped, unless saved with AUTORUN. Must be declared after cp and control.
 threadCommands tcmds(&cp, &control);
 GAACEScript::ScriptRuntime scripts(&cp, &control);
 
@@ -999,6 +1004,153 @@ static const GAACEScript::SyscallDesc scriptSyscalls[] = {
   {"get_dcb",    sys_get_dcb,  1,    true },   // id 6
 };
 
+// ============================================================================================
+// Script persistence
+//
+// SCRIPTSAVE writes a loaded slot to the flash file "script<N>". At boot every saved slot is
+// reloaded stopped (start it with STENA,Script<N>,TRUE) unless it was saved with AUTORUN.
+// A file is refused, and the slot left empty, if it is damaged or was compiled against a
+// different syscall table. FORMAT deletes saved scripts with the rest of the flash.
+//
+// File layout, little-endian:
+//   [0]       version, SCRIPT_FILE_VERSION
+//   [1]       flags, bit 0 = autorun
+//   [2..5]    thread interval in mS
+//   [6..9]    syscall table hash the script was compiled against, 0 = unchecked
+//   [10..11]  payload length
+//   [12..15]  FNV-1a hash of the payload, detects a damaged file
+//   [16..]    payload: [codeLen:u16][code][pool], the SCRIPTLOAD format
+// ============================================================================================
+
+#define SCRIPT_FILE_VERSION   1
+#define SCRIPT_FLAG_AUTORUN   0x01
+#define SCRIPT_HEADER_LEN     16
+#define SCRIPT_MIN_INTERVAL   5UL             // Interval bounds applied on restore, mS
+#define SCRIPT_MAX_INTERVAL   3600000UL
+
+enum ScriptFileStatus { SCRIPT_FILE_OK, SCRIPT_FILE_NONE, SCRIPT_FILE_BAD, SCRIPT_FILE_STALE };
+
+typedef struct
+{
+  uint8_t   flags;
+  uint32_t  interval;
+  uint32_t  hash;
+  uint16_t  len;                              // Payload length
+} ScriptFileInfo;
+
+// File buffer, header plus the largest payload. Used from loop() only.
+static uint8_t scriptFileBuf[SCRIPT_HEADER_LEN + GAACEScript::SCRIPT_MAX_CODE_LEN];
+
+static void scriptPath(int slot, char *buf, size_t size) { snprintf(buf, size, "script%d", slot); }
+
+static uint32_t fnv1a(const uint8_t *p, size_t n)
+{
+  uint32_t h = 2166136261u;
+  while(n--) { h ^= *p++; h *= 16777619u; }
+  return h;
+}
+
+static void     putU16(uint8_t *b, uint16_t v) { b[0] = v; b[1] = v >> 8; }
+static void     putU32(uint8_t *b, uint32_t v) { for(int i = 0; i < 4; i++) b[i] = v >> (8 * i); }
+static uint16_t getU16(const uint8_t *b) { return b[0] | (b[1] << 8); }
+static uint32_t getU32(const uint8_t *b) { return b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24); }
+
+// Writes a loaded slot to flash. Returns false if the slot is not loaded or the write failed.
+static bool saveScriptSlot(int slot, bool autorun)
+{
+  GAACEScript::ScriptSlot &s = scripts.slots[slot];
+  if(!s.loaded) return false;
+  // Rebuild the payload from the VM's own code and pool pointers
+  uint16_t codeLen = s.vm.codeLen;
+  uint16_t poolLen = s.vm.poolLen;
+  uint16_t len = 2 + codeLen + poolLen;
+  if(len > GAACEScript::SCRIPT_MAX_CODE_LEN) return false;
+  uint8_t *payload = scriptFileBuf + SCRIPT_HEADER_LEN;
+  putU16(payload, codeLen);
+  memcpy(payload + 2, s.vm.code, codeLen);
+  if(poolLen > 0) memcpy(payload + 2 + codeLen, s.vm.pool, poolLen);
+  scriptFileBuf[0] = SCRIPT_FILE_VERSION;
+  scriptFileBuf[1] = autorun ? SCRIPT_FLAG_AUTORUN : 0;
+  putU32(scriptFileBuf + 2, s.getInterval());
+  putU32(scriptFileBuf + 6, s.syscallHash);
+  putU16(scriptFileBuf + 10, len);
+  putU32(scriptFileBuf + 12, fnv1a(payload, len));
+
+  char path[20];
+  scriptPath(slot, path, sizeof(path));
+  myfs.remove(path);
+  File f = myfs.open(path, FILE_WRITE);
+  if(!f) return false;
+  size_t n = f.write(scriptFileBuf, SCRIPT_HEADER_LEN + len);
+  f.close();
+  if(n != (size_t)(SCRIPT_HEADER_LEN + len))
+  {
+    myfs.remove(path);              // Never leave a partial file behind
+    return false;
+  }
+  return true;
+}
+
+// Reads and checks a slot's saved file. On SCRIPT_FILE_OK or SCRIPT_FILE_STALE, info is filled
+// and the payload is in scriptFileBuf + SCRIPT_HEADER_LEN.
+static ScriptFileStatus readScriptFile(int slot, ScriptFileInfo *info)
+{
+  char path[20];
+  scriptPath(slot, path, sizeof(path));
+  File f = myfs.open(path, FILE_READ);
+  if(!f) return SCRIPT_FILE_NONE;
+  uint8_t *h = scriptFileBuf;
+  uint8_t *payload = scriptFileBuf + SCRIPT_HEADER_LEN;
+  bool ok = (f.read(h, SCRIPT_HEADER_LEN) == SCRIPT_HEADER_LEN) && (h[0] == SCRIPT_FILE_VERSION);
+  if(ok)
+  {
+    info->flags    = h[1];
+    info->interval = getU32(h + 2);
+    info->hash     = getU32(h + 6);
+    info->len      = getU16(h + 10);
+    ok = (info->len >= 2) && (info->len <= GAACEScript::SCRIPT_MAX_CODE_LEN);
+  }
+  if(ok) ok = (f.read(payload, info->len) == (int)info->len) && (fnv1a(payload, info->len) == getU32(h + 12));
+  if(ok) ok = (getU16(payload) <= info->len - 2);
+  f.close();
+  if(!ok) return SCRIPT_FILE_BAD;
+  if((info->hash != 0) && (info->hash != scripts.syscallHash())) return SCRIPT_FILE_STALE;
+  return SCRIPT_FILE_OK;
+}
+
+// Loads a slot from its saved file, stopped. Sets *autorun from the file when it is OK.
+static ScriptFileStatus restoreScriptSlot(int slot, bool *autorun)
+{
+  ScriptFileInfo info;
+  ScriptFileStatus status = readScriptFile(slot, &info);
+  if(status != SCRIPT_FILE_OK) return status;
+
+  GAACEScript::ScriptSlot &s = scripts.slots[slot];
+  s.enabled = false;
+  s.loaded  = false;
+  memcpy(s.code, scriptFileBuf + SCRIPT_HEADER_LEN, info.len);
+  uint16_t codeLen = getU16(s.code);
+  s.codeLen = codeLen;
+  GAACEScript::vmInit(s.vm, s.code + 2, codeLen);
+  GAACEScript::vmSetPool(s.vm, s.code + 2 + codeLen, info.len - 2 - codeLen);
+  s.syscallHash = info.hash;
+  s.setInterval(constrain(info.interval, SCRIPT_MIN_INTERVAL, SCRIPT_MAX_INTERVAL));
+  s.lastStatus = GAACEScript::VM_OK;
+  s.loaded = true;
+  if(autorun != NULL) *autorun = (info.flags & SCRIPT_FLAG_AUTORUN) != 0;
+  return SCRIPT_FILE_OK;
+}
+
+// Reloads every saved slot at boot. Slots start stopped unless saved with AUTORUN.
+static void restoreSavedScripts(void)
+{
+  for(int i = 0; i < GAACE_SCRIPT_SLOTS; i++)
+  {
+    bool autorun = false;
+    if(restoreScriptSlot(i, &autorun) == SCRIPT_FILE_OK) scripts.slots[i].enabled = autorun;
+  }
+}
+
 // Points the command processor's output at sb while serial-over-TWI mode is active and back
 // at USB Serial when it ends. Called from loop(), never while a command is executing, so it
 // cannot be undone by executeLine() restoring the stream it saved.
@@ -1040,6 +1192,7 @@ void setup()
   cp.registerCommands(tcmds.threadCmdList());       // TLIST, ?TENA, ?TINT...
   cp.registerCommands(scripts.scriptCmdList());     // SCRIPTLOAD, GSCRIPTST...
   scripts.registerSyscalls(scriptSyscalls, sizeof(scriptSyscalls) / sizeof(scriptSyscalls[0]));
+  restoreSavedScripts();          // Needs the syscall table hash, so after registerSyscalls()
   dbg.registerDebugFunction(Debug);
 
   SystemThread.setName((char *)"Update");
@@ -1646,3 +1799,81 @@ void setRPena(void)
 
 // GRPENA
 void getRPena(void)     {getPVvalue(enableRG, enableRG, false);}
+
+// ============================================================================================
+// Host commands: script persistence. Slots are numbered 0-3, like SCRIPTLOAD.
+// ============================================================================================
+
+// Reads a script slot argument. Returns the slot or -1 after sending a NAK.
+static int readScriptSlot(void)
+{
+  int slot;
+  if(!cp.getValue(&slot, 0, GAACE_SCRIPT_SLOTS - 1)) {cp.sendNAK(ERR_BADARG); return -1;}
+  return slot;
+}
+
+// SCRIPTSAVE,slot[,AUTORUN]. Saves a loaded slot and its interval. With AUTORUN the script
+// starts on its own at boot, otherwise it is reloaded stopped.
+void saveScript(void)
+{
+  int  slot;
+  bool autorun = false;
+  char *res;
+
+  if(scriptBlocked()) return;
+  int args = cp.getNumArgs();
+  if((args < 1) || (args > 2)) {cp.sendNAK(ERR_BADARG); return;}
+  if((slot = readScriptSlot()) < 0) return;
+  if(args == 2)
+  {
+    if(!cp.getValue(&res, "AUTORUN")) {cp.sendNAK(ERR_BADARG); return;}
+    autorun = true;
+  }
+  if(!saveScriptSlot(slot, autorun)) {cp.sendNAK(ERR_EEPROMWRITE); return;}
+  cp.sendACK();
+}
+
+// SCRIPTRESTORE,slot. Reloads a slot from flash, stopped.
+void restoreScript(void)
+{
+  int slot;
+
+  if(scriptBlocked()) return;
+  if(!cp.checkExpectedArgs(1)) return;
+  if((slot = readScriptSlot()) < 0) return;
+  if(restoreScriptSlot(slot, NULL) != SCRIPT_FILE_OK) {cp.sendNAK(ERR_BADARG); return;}
+  cp.sendACK();
+}
+
+// SCRIPTERASE,slot. Deletes a slot's saved copy, the loaded script is not affected.
+void eraseScript(void)
+{
+  int  slot;
+  char path[20];
+
+  if(scriptBlocked()) return;
+  if(!cp.checkExpectedArgs(1)) return;
+  if((slot = readScriptSlot()) < 0) return;
+  scriptPath(slot, path, sizeof(path));
+  myfs.remove(path);
+  cp.sendACK();
+}
+
+// GSCRIPTSAVED,slot. Returns NONE, BAD (damaged file), or OK|STALE,autorun TRUE|FALSE,
+// interval mS,payload bytes. STALE means compiled against a different syscall table.
+void getScriptSaved(void)
+{
+  int slot;
+  ScriptFileInfo info;
+
+  if(!cp.checkExpectedArgs(1)) return;
+  if((slot = readScriptSlot()) < 0) return;
+  ScriptFileStatus status = readScriptFile(slot, &info);
+  cp.sendACK(false);
+  if(status == SCRIPT_FILE_NONE) { cp.println("NONE"); return; }
+  if(status == SCRIPT_FILE_BAD)  { cp.println("BAD");  return; }
+  cp.print(status == SCRIPT_FILE_OK ? "OK," : "STALE,");
+  cp.print((info.flags & SCRIPT_FLAG_AUTORUN) ? "TRUE," : "FALSE,");
+  cp.print((int)info.interval); cp.print(",");
+  cp.println((int)info.len);
+}

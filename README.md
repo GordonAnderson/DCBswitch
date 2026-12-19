@@ -68,7 +68,7 @@ the first argument. Use the built-in help for the full list with descriptions. M
 | Digital IO and FETs | `SDIO`/`GDIO`, `SSW`/`GSW`, `PSW`, `STRGSW`/`GTRGSW` |
 | Pulse generator | `SPG*` / `GPG*`: `ENA`, `RET`, `ARMT`, `ARML`, `TRG`, `TRGL`, `SKIP`, `DLY`, `WDTH`, `TRGO`, `TRGF`, `OUTCH`, `PV`, `NUM`, `PER` |
 | Ramp generator | `SRPENA`/`GRPENA`, `SRPTRG`, `SRPTRGL`, `SRPDCBC`, `SRPCHENA`, `SRAMP`/`GRAMP`, `SRPPER`, `SRPCYC` (and `G` forms) |
-| Threads and scripts | `TLIST`, `?TENA`, `?TINT` (GAACE_Core), `SCRIPTLOAD`, `SCRIPTAPPEND`, `SCRIPTCOMMIT`, `GSCRIPTST`, `GSCRIPTVAR`, `GSCRIPTLIMITS` |
+| Threads and scripts | `TLIST`, `?TENA`, `?TINT` (GAACE_Core), `SCRIPTLOAD`, `SCRIPTAPPEND`, `SCRIPTCOMMIT`, `GSCRIPTST`, `GSCRIPTVAR`, `GSCRIPTLIMITS`, `SCRIPTSAVE`, `SCRIPTRESTORE`, `SCRIPTERASE`, `GSCRIPTSAVED` |
 
 Example: pulse generator 1, 5 µs wide, on DC bias channel 2 at 100 V:
 
@@ -93,8 +93,15 @@ python3 tools/gsc.py myscript.gsc --upload <port> --slot 0   # from the GAACE_Sc
 Then start it and set its rate with the thread commands: `STENA,Script0,TRUE`, `STINT,Script0,100`
 (interval in ms). `GSCRIPTST,0` reports its status, `TLIST` lists all threads.
 
-- Scripts are held in RAM only: a reset clears them, and nothing starts at boot.
-- `CALCH`, `SAVE`, `FORMAT` and `PSW` are refused (NAK) when called from a script.
+- `SCRIPTSAVE,<slot>` keeps a loaded script and its interval in flash. Saved scripts are reloaded at
+  boot **stopped**; start one with `STENA,Script<N>,TRUE`. `SCRIPTSAVE,<slot>,AUTORUN` makes it start
+  on its own at boot instead, so only use it for scripts that are safe to run unattended.
+  `SCRIPTRESTORE,<slot>` reloads a saved copy (stopped), `SCRIPTERASE,<slot>` deletes it,
+  `GSCRIPTSAVED,<slot>` reports `NONE`, `BAD`, or `OK|STALE,<autorun>,<interval>,<bytes>`. A
+  saved script compiled against a different syscall table (`STALE`) or a damaged file (`BAD`) is not
+  loaded. `FORMAT` deletes saved scripts too.
+- `CALCH`, `SAVE`, `FORMAT`, `PSW`, `SCRIPTSAVE`, `SCRIPTRESTORE` and `SCRIPTERASE` are refused (NAK)
+  when called from a script.
 - Scripts can set DC bias voltages and turn the HV supply on. The readback trip still applies.
 - The `Update` thread writes the DACs and runs the readback trip. It is protected from `TSTOPALL`
   and `TREM`, but `?TENA,Update,FALSE` still stops it. Leave it enabled.
