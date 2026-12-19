@@ -363,13 +363,13 @@ static void setFETfollow(int sw, char input)
 // ============================================================================================
 // Ramp generator
 //
-// rampTrigISR() starts a cycle (from SRPENA or the trigger input) and starts rampTimer at the
-// ramp period. rampISR() starts each following cycle until 'cycles' have run. Between them,
-// loop() calls processRamps() which interpolates each enabled ramp table and writes the DAC.
+// rampTrigISR() starts the first cycle (from SRPENA or the trigger input). loop() calls
+// processRamps(), which interpolates each enabled ramp table, writes the DAC, and starts each
+// following cycle exactly one period after the previous one until 'cycles' have run.
+// No IntervalTimer is used: the Teensy 4.0 has four and the pulse generators need all of them.
 // ============================================================================================
 
-IntervalTimer rampTimer;
-static int    rampCycle;                             // Cycles completed since the trigger
+static volatile int rampCycle;                       // Cycles completed since the trigger
 
 // Finds the ramp voltage at time t (mS) by linear interpolation between table points.
 // After the last point the last value is held. Returns false before the first point.
@@ -391,13 +391,27 @@ static bool rampValueAt(const Ramp &r, float t, float *v)
 bool processRamps(Ramps *ramps)
 {
   if(!ramps->generating) return false;
-  ramps->ctime = (float)(micros() - ramps->stime) / 1000.0;
-  if(ramps->ctime >= ramps->period)
+  uint32_t periodUs = (uint32_t)(ramps->period * 1000.0f);
+  // The trigger ISR can restart the ramp, so read and advance the cycle state atomically
+  noInterrupts();
+  uint32_t elapsed = micros() - ramps->stime;
+  if(elapsed >= periodUs)
   {
-    // End of this cycle, rampISR() starts the next one
-    ramps->generating = false;
-    return false;
+    // End of a cycle. Start the next one on schedule, counting any whole periods that passed
+    // while loop() was busy, or stop after the last cycle.
+    uint32_t done = (periodUs == 0) ? 0 : elapsed / periodUs;
+    rampCycle += done;
+    if((periodUs == 0) || (rampCycle >= ramps->cycles))
+    {
+      ramps->generating = false;
+      interrupts();
+      return false;
+    }
+    ramps->stime += done * periodUs;
+    elapsed      -= done * periodUs;
   }
+  interrupts();
+  ramps->ctime = (float)elapsed / 1000.0;
   for(int i = 0; i < 2; i++)
   {
     Ramp &r = ramps->ramp[i];
@@ -411,28 +425,13 @@ bool processRamps(Ramps *ramps)
   return true;
 }
 
-// Interval timer ISR, starts the next ramp cycle or stops after the last one.
-void rampISR(void)
-{
-  rampCycle++;
-  if(rampCycle >= dcbs.ramps.cycles)
-  {
-    // Finished ramp cycles
-    dcbs.ramps.generating = false;
-    rampTimer.end();
-    return;
-  }
-  dcbs.ramps.generating = true;
-  dcbs.ramps.stime = micros();
-}
-
-// Starts ramp generation, called directly or from the trigger input.
+// Starts ramp generation, called directly or from the trigger input. A trigger during a ramp
+// restarts it from the first cycle.
 void rampTrigISR(void)
 {
   rampCycle = 0;
-  dcbs.ramps.generating = true;
   dcbs.ramps.stime = micros();
-  rampTimer.begin(rampISR, dcbs.ramps.period * 1000);
+  dcbs.ramps.generating = true;
 }
 
 // ============================================================================================
@@ -463,6 +462,7 @@ void (*triggerISRs[2])(void)  = {triggerISR1,triggerISR2};
 void (*pulseISRs[2])(void)    = {pulseISR1,pulseISR2};
 void (*widthISRs[2])(void)    = {widthISR1,widthISR2};
 
+// These four use all of the Teensy 4.0's IntervalTimers (PIT channels). Do not add another.
 IntervalTimer pulseTimer[2];                         // Delay, then pulse period
 IntervalTimer pulseWidth[2];                         // Pulse width
 static int  skipCounter[2]      = {0,0};             // Triggers seen since armed
@@ -1790,11 +1790,7 @@ void setRPena(void)
     if(dcbs.ramps.trig == 0) rampTrigISR();
     else dinFor(dcbs.ramps.trig)->attach(dcbs.ramps.trigLevel, rampTrigISR);
   }
-  else
-  {
-    rampTimer.end();
-    dcbs.ramps.generating = false;
-  }
+  else dcbs.ramps.generating = false;
 }
 
 // GRPENA

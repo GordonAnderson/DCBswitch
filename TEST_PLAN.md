@@ -315,16 +315,18 @@ Load and stability:
 | T8.18 | `TSTOPALL`; `GTENA,Update`; `TSTARTALL` | ACK; `TRUE` (Update is protected); ACK. Note `TSTARTALL` also starts every loaded script slot; T8.19 clears them |
 | T8.19 | `RESET`, reopen; `GSCRIPTST,0` | `FALSE,...` (scripts are RAM only) |
 
-## T9 Exploratory: timer usage
+## T9 Pulse generators and ramp together
 
-The firmware uses five `IntervalTimer`s (two per pulse generator plus the ramp timer). The Teensy
-4.0 has four PIT channels, so all five cannot run at once. This test records what happens; it has
-no pass/fail.
+The firmware originally needed five `IntervalTimer`s (two per pulse generator plus a ramp timer)
+but the Teensy 4.0 has four, so one of them silently failed to start. The ramp generator now runs
+without a timer. This checks that both pulse generators and the ramp all work at the same time.
 
 | ID | Steps | Expected |
 |----|-------|----------|
-| T9.1 | Start a long ramp (T6.1 settings, `SRPCYC,1000`, `SRPENA,TRUE`). Configure both pulse generators as in T5 with `SPGNUM,n,5`, `SPGPER,n,1000000`, `SPGWDTH,n,300000`, outputs A and D, both triggered by Q. Enable both and trigger | NOTE whether both generators produce their pulses (poll `GDIO,A` and `GDIO,D`) and whether the ramp keeps running (`DEBUG`) |
-| T9.2 | Cleanup: `SRPENA,FALSE`; `SPGENA,1,FALSE`; `SPGENA,2,FALSE`; `FORMAT`; `RESET` | Defaults restored |
+| T9.1 | Ramp: T6.1 settings with `SRPPER,2000`, `SRPCYC,3`, `SRPTRG,0`. `SRPENA,TRUE`; `DEBUG` at 1 s, 5 s and 7 s | `Generating`, `Generating`, `not` (3 cycles of 2 s, then stops) |
+| T9.2 | Configure both pulse generators with the T5 common setup (and the same commands for generator 2), then `SPGNUM,n,5`, `SPGPER,n,1000000`, `SPGWDTH,n,300000` for n = 1 and 2, `SPGTRGO,1,A`, `SPGTRGO,2,D`. Ramp: `SRPCYC,1000`, `SRPENA,TRUE`. Enable both generators and trigger | Prepared |
+| T9.3 | Poll `GDIO,A`, `GDIO,D` and `DEBUG` every 0.1 s for 6 s | A and D each go high five times (about 0.3 s high, 1 s apart); `DEBUG` stays `Generating` |
+| T9.4 | Cleanup: `SRPENA,FALSE`; `SPGENA,1,FALSE`; `SPGENA,2,FALSE`; `FORMAT`; `RESET` | Defaults restored |
 
 ## T10 Saving scripts
 
