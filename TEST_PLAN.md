@@ -1,0 +1,330 @@
+# DCBswitch bare Teensy 4.0 test plan
+
+Hardware test plan for branch `refactor-and-fixes` (commit `18d0a6b` or later). Written so Claude
+Code on a test machine can run it step by step over USB serial, with a person only needed to plug in
+the board and fit two jumper wires.
+
+## Scope
+
+The branch changes:
+
+1. Refactor of `src/DCBswitch.cpp` plus bug fixes (pulse generator disable, zero-delay trigger
+   release, width setting, ramp trigger, FET follow input check, `CALCH` divide by zero).
+2. Serial-over-TWI race fix.
+3. GAACE_Script device scripting, thread commands, script syscalls.
+4. `Restore()` no longer turns on the HV supply, pulse generators or ramp generator.
+
+A bare Teensy 4.0 has no AD5592 converter, HV supply or MIPS bus. This plan therefore tests command
+handling, flash save/restore, digital IO, slow-speed pulse and ramp logic, and scripting.
+**Not covered** (needs the DCBswitch board or MIPS): anything over TWI (race fix, EEPROM emulation,
+`TWITALK`, `SET_DCBS_SWFOL` input check), microsecond pulse timing, real voltages, readbacks and
+calibration results.
+
+## Safety
+
+- Use a **bare Teensy 4.0 only**, not one fitted to a DCBswitch board. If the Teensy is on a
+  DCBswitch or connected to MIPS, stop and ask the user.
+- Never connect two output pins together. Only the two jumpers below are needed.
+- All pins are 3.3 V logic; nothing here drives anything external.
+
+## Setup
+
+1. Clone and build. PlatformIO must be installed (`pio --version`).
+
+   ```sh
+   git clone https://github.com/GordonAnderson/DCBswitch.git
+   cd DCBswitch
+   git checkout refactor-and-fixes      # if this branch no longer exists, it was merged: use main
+   pio run
+   ```
+
+2. Clone GAACE_Script next to it for the script compiler, and install pyserial:
+
+   ```sh
+   git clone https://github.com/GordonAnderson/GAACE_Script.git ../GAACE_Script
+   python3 -m pip install pyserial
+   ```
+
+3. Ask the user to fit two jumper wires on the Teensy, then confirm before continuing:
+
+   | Jumper | From (output) | To (input) |
+   |--------|---------------|------------|
+   | J1 | pin 22 (output **B**) | pin 17 (input **Q**) |
+   | J2 | pin 21 (output **C**) | pin 16 (input **R**) |
+
+4. Connect the Teensy by USB and flash it: `pio run -t upload`. Find its port with
+   `pio device list` (macOS `/dev/cu.usbmodem*`, Linux `/dev/ttyACM*`).
+
+## Talking to the board
+
+- Send ASCII lines: `COMMAND,arg1,arg2\n`. `;` also ends a command.
+- Success: ACK byte `0x06`, optionally followed by a value, then `\r\n`. A set command returns only
+  `0x06\r\n`, a get returns e.g. `0x06` `12.50\r\n`.
+- Failure: NAK `0x15` then `?\r\n`.
+- `RESET` reboots the Teensy. USB disconnects; wait about 3 s and reopen the port.
+- Only one program can hold the port. Close your serial connection before running `gsc.py --upload`
+  and reopen it afterwards.
+- `DIN,<pin>` (debug command) reads any pin as `HIGH`/`LOW`, including outputs. Pin 5 is the HV
+  supply off line (HIGH = supply off), pin 9 is FET switch 1 (LOW = on), pin 8 is FET switch 2
+  (HIGH = on).
+- `DEBUG` prints `Generating` while the ramp generator is running, otherwise `not`.
+
+A minimal helper, kept outside the repo:
+
+```python
+import serial, time
+PORT = "/dev/cu.usbmodemXXXX"          # set this
+ser = serial.Serial(PORT, 115200, timeout=1)
+
+def send(cmd, wait=0.3):
+    """Send one command, return (ok, text) where ok is True on ACK, False on NAK."""
+    ser.reset_input_buffer()
+    ser.write((cmd + "\n").encode())
+    time.sleep(wait)
+    raw = ser.read(ser.in_waiting or 1).decode(errors="replace")
+    ok = raw.startswith("\x06")
+    if not ok and not raw.startswith("\x15"):
+        raise RuntimeError(f"{cmd}: unexpected reply {raw!r}")
+    return ok, raw.lstrip("\x06\x15").strip()
+
+def reopen():
+    global ser
+    ser.close(); time.sleep(3)
+    ser = serial.Serial(PORT, 115200, timeout=1)
+```
+
+## Recording results
+
+Record every test ID as PASS, FAIL or NOTE (observed, no fixed expectation) in `TEST_RESULTS.md`
+in the repo root, with the actual replies for any FAIL or NOTE. On a FAIL, keep going with the
+other tests unless the board stops responding. Do not change firmware code to make a test pass:
+report it. Ask the user before committing or pushing `TEST_RESULTS.md`, and only to
+`refactor-and-fixes`. Do not merge to `main`; the user does that after reviewing the results.
+
+## T0 Baseline
+
+Start from default settings.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T0.1 | `FORMAT`, then `RESET`, reopen | ACK for `FORMAT` |
+| T0.2 | `GVER` | `DCBswitch, version 1.2 Sept 2, 2024` |
+| T0.3 | `GDCPWR`; `DIN,5` | `OFF`; `HIGH` |
+| T0.4 | `GPGENA,1`; `GPGENA,2`; `GRPENA`; `DEBUG` | `FALSE`; `FALSE`; `FALSE`; `not` |
+
+## T1 Commands and argument checks
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T1.1 | `SDCBS,1,12.5` then `GDCBS,1` | ACK; `12.50` |
+| T1.2 | `SDCBS,5,0`; `SDCBS,1,300`; `GDCBS,0` | NAK each |
+| T1.3 | `SPGWDTH,2,250` then `GPGWDTH,2` | ACK; `250` |
+| T1.4 | `SPGTRGO,1,E`; `SPGARML,1,UP`; `SPGENA,3,TRUE` | NAK each |
+| T1.5 | `SPGARML,1,FALLING` then `GPGARML,1` | ACK; `FALLING` |
+| T1.6 | `SPGTRG,2,R`; `GPGTRG,2`; `SPGTRG,2,0`; `GPGTRG,2` | ACK; `R`; ACK; `0` |
+| T1.7 | `SRPTRG,Q`; `GRPTRG`; `SRPTRGL,CHANGE`; `GRPTRGL`; `SRPTRG,0` | ACK; `Q`; ACK; `CHANGE`; ACK |
+| T1.8 | `SRAMP,1,0,0,500,10,1000,0` then `GRAMP,1` | ACK; `0.00,0.00,500.00,10.00,1000.00,0.00` |
+| T1.9 | `STWIADD,7`; `STWIADD,78`; `STWIADD,52`; `GTWIADD` | NAK; NAK; ACK; `52` |
+| T1.10 | `HELP,SRPTRG` | Help text without a channel argument (`0\|Q\|R\|S\|T`) |
+| T1.11 | `SDCBS,1,0` | ACK (cleanup) |
+
+## T2 Restore leaves outputs off
+
+Disable readback testing first, otherwise the supply trips during these steps (no AD5592 means
+readbacks never match a non-zero setpoint).
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T2.1 | `SRBTST,FALSE`; `SDCBS,2,42`; `SPGWDTH,1,12345`; `SPGTRGF,1,0` | ACK each |
+| T2.2 | `SDCPWR,ON`; `GDCPWR`; `DIN,5` | ACK; `ON`; `LOW` |
+| T2.3 | `SPGENA,1,TRUE`; `GPGENA,1` | ACK; `TRUE` (no trigger arrives, so nothing pulses) |
+| T2.4 | `SRAMP,1,0,0,9000,0`; `SRPDCBC,1,3`; `SRPCHENA,1,TRUE`; `SRPCYC,1000`; `SRPPER,10000`; `SRPENA,TRUE`; `DEBUG` | ACK each; `Generating` |
+| T2.5 | `SAVE` while the above is active | ACK |
+| T2.6 | `RESET`, reopen | Board responds to `GVER` |
+| T2.7 | `GDCPWR`; `DIN,5` | `OFF`; `HIGH` (supply not restored) |
+| T2.8 | `GPGENA,1`; `DEBUG`; `GRPENA` | `FALSE`; `not`; `FALSE` (generators not restored) |
+| T2.9 | `GDCBS,2`; `GPGWDTH,1`; `GRBTST`; `GRPPER` | `42.00`; `12345`; `FALSE`; `10000.00` (other settings restored) |
+| T2.10 | `SDCPWR,ON`; `RESTORE`; `GDCPWR` | ACK; ACK; `ON` (`RESTORE` leaves the supply state alone) |
+| T2.11 | `SPGENA,1,TRUE`; `RESTORE`; `GPGENA,1` | ACK; ACK; `TRUE` (left alone, not turned off) |
+| T2.12 | `SDCPWR,OFF`; `SPGENA,1,FALSE`; `FORMAT`; `RESET`, reopen | Back to defaults |
+
+## T3 Readback trip (observational)
+
+Without an AD5592 the readbacks are not real. The firmware rejects bad conversions, so readbacks
+are expected to stay at 0.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T3.1 | `GDCBSV,1` to `GDCBSV,4`; `GRBTST` | NOTE the values (expected `0.00`); `TRUE` |
+| T3.2 | All setpoints 0 (defaults). `SDCPWR,ON`, wait 7 s, `GDCPWR` | NOTE: expected `ON`. If `OFF`, a readback is not 0: record T3.1 values |
+| T3.3 | If T3.2 was `ON`: `SDCBS,1,20`, wait 7 s, `GDCPWR`; `DIN,5` | `OFF`; `HIGH` (trip after the 5 s holdoff) |
+| T3.4 | `SDCBS,1,0`; `SDCPWR,OFF` | Cleanup |
+
+## T4 Digital IO and FET switches
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T4.1 | `SDIO,B,1`; `GDIO,B`; `GDIO,Q` | ACK; `1`; `1` (J1 works) |
+| T4.2 | `SDIO,B,0`; `GDIO,Q` | ACK; `0` |
+| T4.3 | `SDIO,C,1`; `GDIO,R`; `SDIO,C,0`; `GDIO,R` | ACK; `1`; ACK; `0` (J2 works) |
+| T4.4 | `SDIO,E,1`; `GDIO,X` | NAK; NAK |
+| T4.5 | `SSW,1,1`; `GSW,1`; `DIN,9` | ACK; `1`; `LOW` (switch 1 is active low) |
+| T4.6 | `SSW,1,0`; `GSW,1`; `SSW,2,1`; `GSW,2`; `DIN,8`; `SSW,2,0` | ACK; `0`; ACK; `1`; `HIGH`; ACK |
+| T4.7 | `PSW,1,5000`; `GSW,1` | ACK; `0` (restored after the pulse) |
+| T4.8 | `STRGSW,1,Q`; `GTRGSW,1`; `SDIO,B,1`; `GSW,1`; `SDIO,B,0`; `GSW,1` | ACK; `Q`; ACK; `1`; ACK; `0` (switch follows Q) |
+| T4.9 | `STRGSW,1,0`; `SDIO,B,1`; `GSW,1`; `SDIO,B,0` | ACK; ACK; `0` (no longer follows) |
+| T4.10 | `STRGSW,1,U`; `STRGSW,3,Q` | NAK; NAK |
+
+## T5 Pulse generator logic (slow speed)
+
+Pulse widths and periods are set in seconds so the output can be seen by polling `GDIO,A`. Output
+A is the pulse output, triggers come from output B through J1 into input Q, and the arm input from
+output C through J2 into input R. "Trigger" means `SDIO,B,0` then `SDIO,B,1` (rising edge on Q).
+
+Common setup (run before each test unless the test says otherwise):
+
+```
+SPGENA,1,FALSE
+SDIO,B,0
+SDIO,C,0
+SPGARMT,1,0
+SPGTRG,1,Q
+SPGTRGL,1,RISING
+SPGSKIP,1,0
+SPGDLY,1,0
+SPGWDTH,1,2000000
+SPGTRGO,1,A
+SPGTRGF,1,0
+SPGOUTCH,1,0
+SPGNUM,1,1
+SPGPER,1,100
+SPGRET,1,FALSE
+```
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T5.1 Basic pulse | Setup. `SPGENA,1,TRUE`, `GDIO,A` = 0. Trigger. Poll `GDIO,A` at 0.5 s and 3 s, then `GPGENA,1` | `1` at 0.5 s, `0` at 3 s; `FALSE` (not re-triggerable) |
+| T5.2 Delay | Setup, `SPGDLY,1,1500000`. Enable, trigger. Poll at 0.5 s, 2.5 s, 4.5 s | `0`, `1`, `0` |
+| T5.3 Disable while waiting (fix) | Setup. Enable. `SPGENA,1,FALSE`. Trigger. Poll `GDIO,A` every 0.5 s for 3 s | Always `0`. Old firmware pulsed here |
+| T5.4 Disable mid-pulse (fix) | Setup, `SPGWDTH,1,5000000`. Enable, trigger. At 1 s `GDIO,A` = 1, then `SPGENA,1,FALSE`, poll at +0.3 s | `0` (outputs returned to idle) |
+| T5.5 Zero-delay trigger released (fix) | Setup, `SPGWDTH,1,1000000`, `SPGNUM,1,3`, `SPGPER,1,4000000`. Enable, trigger at t=0. At t≈1.5 s trigger again. Poll `GDIO,A` at t≈1.8 s, 4.5 s, 6 s, 8.5 s, then at 10 s `GPGENA,1` | `0` at 1.8 s (second trigger ignored; old firmware pulsed), `1` at 4.5 s, `0` at 6 s, `1` at 8.5 s; `FALSE` |
+| T5.6 Width setting kept (fix) | Setup, `SPGWDTH,1,1`. Enable, trigger, wait 0.5 s. `GPGWDTH,1` | `1` (old firmware changed it to 3) |
+| T5.7 Skip count | Setup, `SPGSKIP,1,2`. Enable. Trigger, poll A at 0.3 s; repeat twice more | `0`, `0`, then `1` on the third trigger |
+| T5.8 Arm input | Setup, `SPGARMT,1,R`, `SPGARML,1,RISING`. Enable. Trigger, poll A at 0.3 s. Then `SDIO,C,1` (arm), trigger, poll A at 0.3 s | `0` before arming, `1` after |
+| T5.9 Re-trigger | Setup, `SPGRET,1,TRUE`, `SPGWDTH,1,1000000`. Enable. Trigger, wait 2 s, `GPGENA,1`. Trigger again, poll A at 0.3 s | `TRUE`; `1` (re-armed) |
+| T5.10 FET output | Setup, `SPGTRGO,1,0`, `SPGTRGF,1,1`. Enable, trigger, poll `GSW,1` at 0.5 s and 3 s | `1` then `0` |
+| T5.11 Generator 2 | Repeat T5.1 with generator 2 (`...,2,...` in every command) and `SPGTRGO,2,D`, polling `GDIO,D` | Same as T5.1 |
+| T5.12 Cleanup | `SPGENA,1,FALSE`; `SPGENA,2,FALSE`; `SDIO,B,0`; `SDIO,C,0` | ACK each |
+
+## T6 Ramp generator
+
+Ramps write the DAC (absent here) and update the setpoint, so `GDCBS` shows the ramp. Keep the
+supply off.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T6.1 Setup | `SDCBS,1,0`; `SRAMP,1,0,0,1000,100,3000,100,4000,0`; `SRPDCBC,1,1`; `SRPCHENA,1,TRUE`; `SRPCHENA,2,FALSE`; `SRPPER,5000`; `SRPCYC,1`; `SRPTRG,0` | ACK each |
+| T6.2 Run | `SRPENA,TRUE`, then `GDCBS,1` every 250 ms for 6 s | Rises from about 0 to 100 over the first second, holds about 100 until 3 s, falls to about 0 at 4 s. NOTE the samples. `DEBUG` = `not` after 5 s |
+| T6.3 Trigger input | `SDCBS,1,0`; `SRPTRG,Q`; `SRPTRGL,RISING`; `SRPENA,TRUE`; `DEBUG`; trigger on Q; `DEBUG` within 1 s | ACK...; `not`; `Generating` |
+| T6.4 Changed trigger (fix) | Wait for the ramp to end. `SRPTRG,Q`; `SRPENA,TRUE`; `SRPTRG,R`; `SRPENA,TRUE`. Trigger on Q (B), `DEBUG` within 1 s. Then `SDIO,C,0`, `SDIO,C,1` (R), `DEBUG` within 1 s | `not` after Q (old firmware also started on Q); `Generating` after R |
+| T6.5 Disable | `SRPENA,FALSE`; `DEBUG` | ACK; `not` |
+| T6.6 Cleanup | `SRPTRG,0`; `SDCBS,1,0`; `SDIO,B,0`; `SDIO,C,0` | ACK each |
+
+## T7 Calibration guard
+
+`CALCH` is interactive: it prints `Enter measured voltage: ` twice and reads a line each time. The
+values are meaningless without the board; this only checks the new guard. Do not `SAVE` afterwards.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T7.1 | `CALCH,1`, answer `10` and `10` | `Measured voltages are too close, calibration not changed` |
+| T7.2 | `CALCH,1`, answer `1` and `126` | Prints DAC and ADC `m`/`b` values (ADC values may be odd without a converter) |
+| T7.3 | `RESET`, reopen | Discards the calibration from T7.2 |
+
+## T8 Device scripting
+
+Compile and upload scripts with `python3 ../GAACE_Script/tools/gsc.py <file> --upload <PORT>
+--slot <n>` (close your serial connection first). Script files go in a scratch folder, not the
+repo. Thread commands: `STENA,Script0,TRUE` starts slot 0, `STINT,Script0,<ms>` sets its interval.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T8.1 | `GSYSCALLS` | First line `7,6118C7C4` (hash case may differ), then `now_ms`, `din`, `dout`, `fet`, `readback`, `set_dcb`, `get_dcb` with argc `0,1,2,2,1,2,1` and `readback`/`get_dcb` as float |
+| T8.2 | `GSCRIPTLIMITS` | `4,1024,32,16,32` |
+| T8.3 | `TLIST`; `GTPROT` | Lists `Update` and `Script0`..`Script3`; `GTPROT` includes `Update` |
+| T8.4 | `GSCRIPTST,0` | `FALSE,...` (nothing loaded) |
+
+Script `io.gsc`, mirrors input Q onto output C (so input R follows too):
+
+```
+s = din(1);
+dout(3, s);
+```
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T8.5 | Upload `io.gsc` to slot 0. `STINT,Script0,100`; `STENA,Script0,TRUE`; `GSCRIPTST,0` | Upload succeeds; ACK; ACK; `TRUE,1` (1 = halted normally) |
+| T8.6 | `SDIO,B,1`, wait 0.5 s, `GDIO,C`; `SDIO,B,0`, wait 0.5 s, `GDIO,C` | `1`; `0` |
+| T8.7 | `STENA,Script0,FALSE`; `SDIO,B,1`, wait 0.5 s, `GDIO,C`; `SDIO,B,0` | ACK; `0` (stopped script no longer mirrors) |
+
+Script `dcb.gsc`, checks the DC bias syscalls, the int-argument check, `cmd()`/`cmdf()` and `fet`:
+
+```
+set_dcb(3, 12.5);
+if (set_dcb(4, 50) == 0) { set_dcb(2, 7.0); }
+cmd("SDCBS", 1, 33.0);
+v = cmdf("GDCBS", 1);
+if (v > 32.0) { dout(4, 1); }
+if (get_dcb(3) > 12.0) { fet(2, 1); }
+t = now_ms();
+```
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T8.8 | Upload `dcb.gsc` to slot 1. `STINT,Script1,500`; `STENA,Script1,TRUE`; wait 1 s; `STENA,Script1,FALSE` | ACK each |
+| T8.9 | `GDCBS,3`; `GDCBS,4`; `GDCBS,2`; `GDCBS,1` | `12.50`; `0.00` (int voltage refused); `7.00`; `33.00` |
+| T8.10 | `GDIO,D`; `GSW,2` | `1`; `1` |
+| T8.11 | Find `t`'s variable number with `gsc.py dcb.gsc --disasm` (the `STORE` after the `now_ms` call). `GSCRIPTVAR,1,<n>`, restart the slot for 1 s, read it again | First value of the pair is milliseconds since reset; the second reading is larger |
+| T8.12 | Cleanup: `SDIO,D,0`; `SSW,2,0`; `SDCBS,1,0`; `SDCBS,2,0`; `SDCBS,3,0` | ACK each |
+
+Script `blocked.gsc`, checks that unsafe commands are refused from scripts:
+
+```
+a = cmd("SAVE");
+b = cmd("CALCH", 1);
+c = cmd("PSW", 1, 100);
+d = cmd("FORMAT");
+if (a == 0) { if (b == 0) { if (c == 0) { if (d == 0) { set_dcb(1, 3.0); } } } }
+```
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T8.13 | Upload to slot 2. `STENA,Script2,TRUE`; wait 1 s; `STENA,Script2,FALSE` | ACK each |
+| T8.14 | `GVER` | Normal reply (the board did not hang in `CALCH`) |
+| T8.15 | `GDCBS,1` | `3.00` (all four were NAKed) |
+| T8.16 | From USB: `SAVE` | ACK (still allowed outside scripts) |
+
+Load and stability:
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T8.17 | Re-enable slot 0 (`io.gsc`) at `STINT,Script0,10`. Send `GVER` 200 times in a row | All 200 replies correct, none mixed up |
+| T8.18 | `TSTOPALL`; `GTENA,Update`; `TSTARTALL` | ACK; `TRUE` (Update is protected); ACK. Note `TSTARTALL` also starts every loaded script slot; T8.19 clears them |
+| T8.19 | `RESET`, reopen; `GSCRIPTST,0` | `FALSE,...` (scripts are RAM only) |
+
+## T9 Exploratory: timer usage
+
+The firmware uses five `IntervalTimer`s (two per pulse generator plus the ramp timer). The Teensy
+4.0 has four PIT channels, so all five cannot run at once. This test records what happens; it has
+no pass/fail.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T9.1 | Start a long ramp (T6.1 settings, `SRPCYC,1000`, `SRPENA,TRUE`). Configure both pulse generators as in T5 with `SPGNUM,n,5`, `SPGPER,n,1000000`, `SPGWDTH,n,300000`, outputs A and D, both triggered by Q. Enable both and trigger | NOTE whether both generators produce their pulses (poll `GDIO,A` and `GDIO,D`) and whether the ramp keeps running (`DEBUG`) |
+| T9.2 | Cleanup: `SRPENA,FALSE`; `SPGENA,1,FALSE`; `SPGENA,2,FALSE`; `FORMAT`; `RESET` | Defaults restored |
+
+## Finish
+
+Write `TEST_RESULTS.md` with: date, Teensy port, firmware commit (`git rev-parse --short HEAD`),
+jumpers fitted, a PASS/FAIL/NOTE line per test ID, and full replies for every FAIL and NOTE. Then
+summarise failures for the user and ask before committing the results.
