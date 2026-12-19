@@ -1116,8 +1116,9 @@ void SaveSettings(void)
 }
 
 // Loads calibration data and settings from flash. Returns true if a valid settings
-// record (matching SIGNATURE) was found and applied. The HV supply state is not restored:
-// it stays as it is (off at boot), so the supply is only turned on by an explicit command.
+// record (matching SIGNATURE) was found and applied. Nothing that drives the outputs is
+// restored: the HV supply, the pulse generator enables and the ramp generating flag keep
+// their current state (off at boot), so they only start on an explicit command.
 bool Restore(void)
 {
   static DCBswitch dcb;
@@ -1136,6 +1137,8 @@ bool Restore(void)
   systemData.close();
   if(dcb.Signature != SIGNATURE) return false;
   dcb.pwrEnable = dcbs.pwrEnable;   // Never enable the supply from saved settings
+  for(int i = 0; i < 2; i++) dcb.PG[i].enable = dcbs.PG[i].enable;
+  dcb.ramps.generating = dcbs.ramps.generating;
   dcbs = dcb;
   return true;
 }
