@@ -134,7 +134,7 @@ The module is an I2C slave (default address 0x54). Because MIPS expects a serial
 
 ## Safety notes
 
-- The HV supply is held off during boot, then set to the saved `SDCPWR` state (on, if settings were saved with it on). If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
+- The HV supply is off at boot. `RESTORE` and the boot-time restore never change the supply state, even if settings were saved with it on; only `SDCPWR,ON` (or the MIPS equivalent) turns it on. If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
 - Pulse generator and ramp settings are applied immediately; keep outputs disconnected when experimenting.
 
 ## Known issues / to review

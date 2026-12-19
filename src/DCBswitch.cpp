@@ -1116,7 +1116,8 @@ void SaveSettings(void)
 }
 
 // Loads calibration data and settings from flash. Returns true if a valid settings
-// record (matching SIGNATURE) was found and applied.
+// record (matching SIGNATURE) was found and applied. The HV supply state is not restored:
+// it stays as it is (off at boot), so the supply is only turned on by an explicit command.
 bool Restore(void)
 {
   static DCBswitch dcb;
@@ -1134,6 +1135,7 @@ bool Restore(void)
   systemData.read(&dcb, sizeof(DCBswitch));
   systemData.close();
   if(dcb.Signature != SIGNATURE) return false;
+  dcb.pwrEnable = dcbs.pwrEnable;   // Never enable the supply from saved settings
   dcbs = dcb;
   return true;
 }
