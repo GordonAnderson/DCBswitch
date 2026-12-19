@@ -177,6 +177,12 @@ SerialBuffer sb;                                     // Replies queued for the T
 SerialBuffer db;                                     // EEPROM emulation writes, see TWIdataWrite()
 bool  ReturnAvailable = false;                       // Next TWI read returns sb byte count
 bool  EEPROMenable    = true;                        // TWI EEPROM emulation enabled
+// Serial-over-TWI mode. The TWI ISR owns this flag and never touches the command processor's
+// rb/serial pointers, because those are swapped temporarily while a command runs through
+// commandProcessor::executeLine(). loop() applies the flag to the output stream, see
+// syncCommandStream(). cmdRb is the command processor's real input buffer.
+volatile bool twiSerialActive = false;
+ringBuffer   *cmdRb = NULL;
 
 bool  enableRG = false;                              // Ramp generator enabled (SRPENA)
 
@@ -662,12 +668,13 @@ void receiveEventProcessor(int cmd)
   int8_t  b,c;
   int16_t w;
 
-  if(cp.selectedStream() == &sb)
+  if(twiSerialActive)
   {
+    // Forward bytes to the command input buffer, ESC leaves serial mode
     while(true)
     {
-      if(cmd == ESC) cp.selectStream(&Serial);
-      else cp.rb->put(cmd);
+      if(cmd == ESC) twiSerialActive = false;
+      else cmdRb->put(cmd);
       if(Wire.available() <= 0) break;
       cmd = Wire.read();
     }
@@ -676,8 +683,9 @@ void receiveEventProcessor(int cmd)
   switch(cmd & 0x7F)
   {
     case TWI_DCBS_SERIAL:
+      // Enter serial mode, loop() switches the command output to sb
       sb.clear();
-      cp.selectStream(&sb);
+      twiSerialActive = true;
       break;
     case GET_DCBS_AVALIBLE:
       // Return the number of bytes available on the next read from TWI
@@ -833,7 +841,7 @@ void requestEvent(void)
     return;
   }
   if(num > 32) num = 32;
-  if(cp.selectedStream() == &sb) num = 32;
+  if(twiSerialActive) num = 32;
   for(int i = 0; i < num; i++) Wire.write(sb.read());
 }
 
@@ -859,6 +867,15 @@ void processDatagrams(void)
   {
     for(int i = 0; i < num; i++) dataPtr[address + i] = buf[i];
   }
+}
+
+// Points the command processor's output at sb while serial-over-TWI mode is active and back
+// at USB Serial when it ends. Called from loop(), never while a command is executing, so it
+// cannot be undone by executeLine() restoring the stream it saved.
+static void syncCommandStream(void)
+{
+  Stream *want = twiSerialActive ? (Stream *)&sb : (Stream *)&Serial;
+  if(cp.selectedStream() != want) cp.selectStream(want);
 }
 
 // ============================================================================================
@@ -887,6 +904,7 @@ void setup()
   cp.registerStream(&sb);
   cp.setStreamActive(&sb, false);
   cp.selectStream(&Serial);
+  cmdRb = cp.rb;                  // The real input buffer, for the TWI ISR
   cp.registerCommands(&dbsList);
   cp.registerCommands(dbg.debugCommands());
   dbg.registerDebugFunction(Debug);
@@ -914,6 +932,7 @@ void loop()
 {
   static bool PGenable[2] = {false,false};
 
+  syncCommandStream();
   cp.processStreams();
   cp.processCommands();
   control.run();
