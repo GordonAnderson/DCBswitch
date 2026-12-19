@@ -29,7 +29,8 @@ pio device monitor      # USB serial console
 
 Dependencies are fetched from GitHub by `platformio.ini`:
 [GAACE_Core](https://github.com/GordonAnderson/GAACE_Core) and
-[ArduinoThread](https://github.com/GordonAnderson/ArduinoThread). They are not pinned to a
+[ArduinoThread](https://github.com/GordonAnderson/ArduinoThread) and
+[GAACE_Script](https://github.com/GordonAnderson/GAACE_Script). They are not pinned to a
 revision, so pin them (`repo.git#<tag-or-commit>`) before a release.
 
 ## Layout
@@ -67,6 +68,7 @@ the first argument. Use the built-in help for the full list with descriptions. M
 | Digital IO and FETs | `SDIO`/`GDIO`, `SSW`/`GSW`, `PSW`, `STRGSW`/`GTRGSW` |
 | Pulse generator | `SPG*` / `GPG*`: `ENA`, `RET`, `ARMT`, `ARML`, `TRG`, `TRGL`, `SKIP`, `DLY`, `WDTH`, `TRGO`, `TRGF`, `OUTCH`, `PV`, `NUM`, `PER` |
 | Ramp generator | `SRPENA`/`GRPENA`, `SRPTRG`, `SRPTRGL`, `SRPDCBC`, `SRPCHENA`, `SRAMP`/`GRAMP`, `SRPPER`, `SRPCYC` (and `G` forms) |
+| Threads and scripts | `TLIST`, `?TENA`, `?TINT` (GAACE_Core), `SCRIPTLOAD`, `SCRIPTAPPEND`, `SCRIPTCOMMIT`, `GSCRIPTST`, `GSCRIPTVAR`, `GSCRIPTLIMITS` |
 
 Example: pulse generator 1, 5 µs wide, on DC bias channel 2 at 100 V:
 
@@ -76,6 +78,30 @@ SPGOUTCH,1,2
 SPGPV,1,100
 SPGENA,1,TRUE
 ```
+
+## Device scripting
+
+[GAACE_Script](https://github.com/GordonAnderson/GAACE_Script) adds 4 script slots. Scripts are
+written in a small C-like language, compiled on the PC by `gsc.py` and downloaded over the command
+interface. A script calls this module's commands with `cmd()` (integer reply) or `cmdf()` (float
+reply), for example `v = cmdf("GDCBSV", 1);` or `cmd("SDCBS", 2, 50.0);`.
+
+```sh
+python3 tools/gsc.py myscript.gsc --upload <port> --slot 0   # from the GAACE_Script repo
+```
+
+Then start it and set its rate with the thread commands: `STENA,Script0,TRUE`, `STINT,Script0,100`
+(interval in ms). `GSCRIPTST,0` reports its status, `TLIST` lists all threads.
+
+- Scripts are held in RAM only: a reset clears them, and nothing starts at boot.
+- `CALCH`, `SAVE`, `FORMAT` and `PSW` are refused (NAK) when called from a script.
+- Scripts can set DC bias voltages and turn the HV supply on. The readback trip still applies.
+- The `Update` thread writes the DACs and runs the readback trip. It is protected from `TSTOPALL`
+  and `TREM`, but `?TENA,Update,FALSE` still stops it. Leave it enabled.
+- Scripts run from `loop()`, so a long script adds jitter to the ramp generator. Pulse generators
+  run from interrupts and are not affected.
+- Over MIPS `TWITALK`, send `SDCBEE,<brd>,FALSE` first (EEPROM emulation off) and `SDCBEE,<brd>,TRUE`
+  afterwards. `gsc.py --upload` does not handle `TWITALK` itself.
 
 ## TWI (MIPS bus) interface
 

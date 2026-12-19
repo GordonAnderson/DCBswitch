@@ -78,6 +78,8 @@
 //    - Added EEPROM emulation and commands using one TWI address
 //    - Added TWI talk support
 //    - Added commands to change TWI address
+//  Unreleased
+//    - Added GAACE_Script device scripting (4 script slots) and GAACE_Core thread commands
 //
 // Gordon Anderson
 //
@@ -98,6 +100,8 @@
 #include <Errors.h>
 #include <Devices.h>
 #include <SerialBuffer.h>
+#include <threadCommands.h>
+#include <GAACEScriptRuntime.h>
 #include "DIN.h"
 #include "TWIext.h"
 
@@ -274,8 +278,30 @@ Thread SystemThread = Thread();                      // 100 mS Update() thread
 commandProcessor cp;
 debug dbg(&cp);
 
+// Device scripting (GAACE_Script). Each script slot is a Thread named Script0..Script3 in
+// 'control', so scripts are started, stopped and timed with the thread commands
+// (?TENA,Script0,TRUE / ?TINT,Script0,100). Scripts reach this module's commands through
+// cmd()/cmdf(), see scriptBlocked() for the commands they may not use. Loaded scripts are
+// held in RAM only and are lost at reset. Must be declared after cp and control.
+threadCommands tcmds(&cp, &control);
+GAACEScript::ScriptRuntime scripts(&cp, &control);
+
 LittleFS_Program myfs;
 File systemData;
+
+// True when the current command was issued by a script's cmd()/cmdf(). These run through
+// commandProcessor::executeLine(), which temporarily replaces cp.rb with its own buffer.
+static bool calledFromScript(void) { return (cmdRb != NULL) && (cp.rb != cmdRb); }
+
+// Commands that must not run from a script call this first. Returns true, after sending a
+// NAK, when called from a script: CALCH waits for typed input and would hang, SAVE and FORMAT
+// write flash (stalling interrupts and pulse timing) and PSW blocks for up to 10 mS.
+static bool scriptBlocked(void)
+{
+  if(!calledFromScript()) return false;
+  cp.sendNAK(ERR_BADCMD);
+  return true;
+}
 
 // Returns v, or lo if v is smaller. Used to clamp timer intervals.
 static inline int atLeast(int v, int lo) { return v < lo ? lo : v; }
@@ -907,12 +933,15 @@ void setup()
   cmdRb = cp.rb;                  // The real input buffer, for the TWI ISR
   cp.registerCommands(&dbsList);
   cp.registerCommands(dbg.debugCommands());
+  cp.registerCommands(tcmds.threadCmdList());       // TLIST, ?TENA, ?TINT...
+  cp.registerCommands(scripts.scriptCmdList());     // SCRIPTLOAD, GSCRIPTST...
   dbg.registerDebugFunction(Debug);
 
   SystemThread.setName((char *)"Update");
   SystemThread.onRun(Update);
   SystemThread.setInterval(100);
   control.add(&SystemThread);
+  tcmds.protect(&SystemThread);   // TSTOPALL and TREM leave Update (DACs, readback trip) running
 
   SPI.begin();
   SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE2));
@@ -965,6 +994,7 @@ void loop()
 // The separate "cal" file lets calibration survive a settings structure change.
 void SaveSettings(void)
 {
+  if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(0)) return;
   dcbs.Signature = SIGNATURE;
   myfs.remove("config");
@@ -1014,6 +1044,7 @@ void RestoreSettings(void)
 // FORMAT command. Erases the flash file system.
 void formatFlashDrive(void)
 {
+  if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(0)) return;
   myfs.quickFormat();
   cp.sendACK();
@@ -1120,6 +1151,7 @@ void calibrate(void)
 {
   int ch,DAC0,DAC1;
 
+  if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(1)) return;
   if((ch = readDCBchannel()) < 0) return;
   cp.sendACK(false);
@@ -1229,6 +1261,7 @@ void pulseSW(void)
 {
   int sw,width;
 
+  if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(2)) return;
   if((sw = readFETswitch()) < 0) return;
   if(!cp.getValue(&width, 1, 10000)) {cp.sendNAK(ERR_BADARG); return;}
