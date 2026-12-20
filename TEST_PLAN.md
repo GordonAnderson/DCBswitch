@@ -156,15 +156,16 @@ readbacks never match a non-zero setpoint).
 
 ## T3 Readback trip (observational)
 
-Without an AD5592 the readbacks are not real. The firmware rejects bad conversions, so readbacks
-are expected to stay at 0.
+Without an AD5592 the readbacks cannot be read. The firmware rejects bad conversions, so readbacks
+stay at 0, and with readback testing on it trips the supply with an ADC fault once the 5 s holdoff
+ends. The READBACK trip itself needs a real module (T16).
 
 | ID | Steps | Expected |
 |----|-------|----------|
 | T3.1 | `GDCBSV,1` to `GDCBSV,4`; `GRBTST` | NOTE the values (expected `0.00`); `TRUE` |
-| T3.2 | All setpoints 0 (defaults). `SDCPWR,ON`, wait 7 s, `GDCPWR` | NOTE: expected `ON`. If `OFF`, a readback is not 0: record T3.1 values |
-| T3.3 | If T3.2 was `ON`: `SDCBS,1,20`, wait 7 s, `GDCPWR`; `DIN,5` | `OFF`; `HIGH` (trip after the 5 s holdoff) |
-| T3.4 | `SDCBS,1,0`; `SDCPWR,OFF` | Cleanup |
+| T3.2 | All setpoints 0 (defaults). `SDCPWR,ON`, wait 7 s, `GDCPWR`; `GTRIP` | `OFF`; `ADC` (readbacks cannot be read, see T15.3) |
+| T3.3 | `SRBTST,FALSE`; `SDCPWR,ON`, wait 7 s, `GDCPWR` | `ON` (no check with testing off) |
+| T3.4 | `SDCPWR,OFF`; `SRBTST,TRUE` | Cleanup |
 
 ## T4 Digital IO and FET switches
 
@@ -418,6 +419,43 @@ disappears briefly and comes back under the same name; reopen it. T14.5 needs a 
 | T14.3 | Reopen the port; `GVER`; `UPTIME`; `GDCPWR`; `GPGENA,1`; `GDCBS,1` | Version reply; under 0.1 minutes; `OFF`; `FALSE`; `5.00` (saved settings loaded, the unsaved 2 is gone) |
 | T14.4 | `RESET,1` | NAK (no arguments allowed), board keeps running |
 | T14.5 | (MIPS controller, optional) `TWITALK,<board>,84`; `GVER`; `RESET`; wait 2 s; ESC; `TWITALK,<board>,84`; `UPTIME`; ESC | Version reply; ACK; MIPS prompt after ESC; uptime under 0.1 minutes |
+
+## T15 Protection, watchdog, calibration and saving
+
+New in this firmware. T15.10 needs a test build with `-DWDT_TEST` (adds `WDTHANG`); flash the
+release build again afterwards.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T15.1 | After `pio run -t upload`: `GRSTCAUSE`; `GTRIP` | `POWER,0x1`; `NONE` |
+| T15.2 | `RESET`, reopen; `GRSTCAUSE`; `GTRIP` | `RESET,0x2` (bits from earlier restarts cleared); `NONE` |
+| T15.3 | `SRBTST,TRUE`; `SDCBS,1,0`; `SDCPWR,ON`; `GDCPWR`; `GTRIP`; wait 4 s, `GDCPWR`; wait 2.5 s, `GDCPWR`; `GTRIP`; `DIN,5` | ACK, ACK, ACK; `ON`; `NONE`; `ON` (holdoff); `OFF`; `ADC`; `HIGH` |
+| T15.4 | `SDCPWR,ON`; `GTRIP`; `SDCPWR,OFF`; `GTRIP` | ACK; `NONE` (turning on clears it); ACK; `NONE` |
+| T15.5 | `SRBTST,FALSE`; `SDCBS,1,3`; `SRAMP,1,0,0,2,10,4,-5`; `SRPDCBC,1,1`; `SRPCHENA,1,TRUE`; `SRPCHENA,2,FALSE`; `SRPTRG,0`; `SRPPER,10`; `SRPCYC,50`; `SRPENA,TRUE`; after 0.2 s `GRPENA`; `GDCBS,1`; after 1 s `GDCBS,1` | ACK each; `TRUE`; `3.00` (ramp does not change the setpoint); `3.00` |
+| T15.6 | `SRPCYC,100000`; `SRPENA,TRUE`; `SDCBS,1,4`; `GDCBS,1`; `SRPENA,FALSE`; `GDCBS,1` | ACK, ACK, ACK; `4.00`; ACK; `4.00` (a setpoint changed during a ramp is kept) |
+| T15.7 | `GCAL,1`; `SCAL,1,121.5,32000.25,119.75,32100.5`; `GCAL,1`; `SCAL,1,0,1,1,1`; `SCAL,5,1,1,1,1`; `SCAL,1,1,1,1`; `GCAL,5`; `SAVE`; `RESET`, reopen; `GCAL,1` | `120.0000,32668.0000,120.0000,32668.0000`; ACK; `121.5000,32000.2500,119.7500,32100.5000`; NAK (m = 0); NAK; NAK; NAK; ACK; same values. Cleanup: `SCAL,1,120,32668,120,32668`; `SAVE` |
+| T15.8 | `CALCH,1`; wait 3.5 s; `0`; wait 3.5 s; `125`; `UPTIME`; `GCAL,1` | Prompts; no restart while waiting (uptime keeps counting, the watchdog is fed); `Readback could not be read, calibration not changed`; calibration unchanged |
+| T15.8a | `CALCH,1`; send nothing for 5 minutes 10 s | `Calibration cancelled, not changed`; the board answers `GVER` |
+| T15.9 | Flash the previous release hex, `SDCBS,2,7.5`; `SAVE`. Flash this build: `GDCBS,2`. `SDCBS,2,8`; `SAVE`; `SDCBS,2,1`; `RESET`; `GDCBS,2`. Flash the previous hex: `GDCBS,2`. Flash this build. Cleanup `SDCBS,2,0`; `SAVE` | `7.50` (reads files without a checksum); `8.00`; `8.00` (older firmware reads the new files) |
+| T15.10 | Test build: `SRBTST,FALSE`; `SDCPWR,ON`; `WDTHANG` | ACK; the port disappears about 2 s later and comes back; `GRSTCAUSE` = `WATCHDOG,0x10`; `GTRIP` = `WATCHDOG`; `GDCPWR` = `OFF`; `DIN,5` = `HIGH`. `SDCPWR,ON`; `GTRIP` = `NONE` |
+
+## T16 Protection on a real module (hardware)
+
+Needs a DCBswitch module with its HV supply, a voltmeter or scope, and for T16.7-T16.9 a MIPS
+controller. Start with all outputs unloaded and readback testing on (`SRBTST,TRUE`).
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T16.1 | `SDCPWR,ON`, wait 7 s; `GDCPWR`; `GTRIP`; `GDCBSV,1` to `4` | `ON`; `NONE`; readbacks within 5 V of the setpoints (no ADC trip on real hardware) |
+| T16.2 | `SDCBS,1,50`, wait 7 s; load channel 1 or short it to ground through a suitable resistor so its readback falls more than 5 V | Supply trips: `GDCPWR` = `OFF`, `GTRIP` = `READBACK,1,<volts>`, panel light yellow with `TRIPPED READBACK,1,...` |
+| T16.3 | Ramp tab example (0-10 V ramp on channel 1, 0-5-1 V on channel 2, 25 mS, 1000 cycles), `SDCPWR,ON`, wait 7 s, Start; watch for 30 s | Supply stays `ON` (no false trip); outputs on the scope follow the ramps |
+| T16.4 | After T16.3 ends (or Stop) | Channels 1 and 2 return to their DC bias setpoints, `GDCBS` unchanged; no trip in the 5 s that follow |
+| T16.5 | Ramp with a channel shorted as in T16.2 | Trips `READBACK` (a ramped channel is still checked against the ramp's range) |
+| T16.6 | Pulse generator driving channel 1 (`SPGOUTCH,1,1`), running; change `SDCBS,2` by 50 V | No trip while it runs (readback check paused, documented); the new channel 2 setpoint is applied when the generator stops, then the 5 s holdoff runs |
+| T16.7 | MIPS: `TWITALK,<board>,84`; `CALCH,1`; ESC | MIPS prompt; reconnect with `TWITALK` and `GVER` answers (CALCH cancelled when the session ended) |
+| T16.8 | MIPS: `SDCBS,1,300` (out of range) | NAK from MIPS; module setpoint unchanged |
+| T16.9 | MIPS: trip as in T16.2 | MIPS `GDCBSPWR` = `OFF`. Reading the trip cause over TWI (`GET_DCBS_TRIP`, 0x47) needs a MIPS firmware update |
+| T16.10 | `CALCH,1` with a voltmeter, complete both points; `GCAL,1`; `SAVE` | Calibration as before; `GCAL` values match the printed m and b. Record them for the module |
 
 ## Finish
 

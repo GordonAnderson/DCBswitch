@@ -27,7 +27,10 @@ Turning things on
   low.
 
 HV status light
-  Red = HV supply on, green = HV supply off.
+  Red = HV supply on, green = HV supply off, yellow = the module turned the
+  supply off itself. The status line then says why (GTRIP): READBACK,ch,volts
+  (a readback was out of limits), ADC (readbacks could not be read) or
+  WATCHDOG (the firmware stopped and restarted). Turning the supply on clears it.
 
 DC bias tab
   Supply ON / OFF   HV power supply.

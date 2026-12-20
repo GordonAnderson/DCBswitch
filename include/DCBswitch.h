@@ -25,6 +25,7 @@
 #define GET_DCBS_FETSW      0x44        // Returns FET switch state, on|off, true or false
 #define GET_DCBS_SWFOL      0x45        // Returns FET switch follow input state, switch number
 #define GET_DCBS_RBTST      0x46        // Note: currently returns the 4 voltage readbacks as floats
+#define GET_DCBS_TRIP       0x47        // Returns 2 bytes: trip cause (0 none, 1 readback, 2 ADC, 3 watchdog), channel 1-4
 
 #define ESC   27                        // Ends serial-over-TWI mode
 #define ENQ   5
@@ -34,6 +35,9 @@
 // Readback voltage protection
 #define TRIPVOLTAGE   5                 // Supply trips off if |readback - setpoint| exceeds this, volts
 #define HOLDOFF       50                // Settling time after a change, in 100 mS Update() calls
+#define ADCFAILLIMIT  3                 // Supply trips off after this many Update() calls with ADC read errors
+#define WDT_TIMEOUT   2                 // Watchdog timeout, seconds (0.5 S steps, 0.5 to 128)
+#define CALTIMEOUT    300000            // CALCH gives up after this long without input, mS
 
 #define SIGNATURE     0xAA55A5A5        // Marks a valid saved settings record
 
@@ -155,6 +159,10 @@ void RestoreSettings(void);
 void formatFlashDrive(void);
 void bootloader(void);
 void softwareReset(void);
+void getResetCause(void);
+void getTrip(void);
+void getCal(void);
+void setCal(void);
 
 void setDCBvoltage(void);
 void getDCBvoltage(void);

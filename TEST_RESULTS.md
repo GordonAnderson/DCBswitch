@@ -175,3 +175,40 @@ skipped (no MIPS controller).
   (saved settings loaded, the unsaved 2 gone)
 - T14.4 PASS: `RESET,1` was NAKed; the board kept running
 - T14.5 SKIPPED (needs a MIPS controller for TWITALK)
+
+## Protection and robustness changes (firmware 1.3, Dec 20, 2026 build), bare Teensy 4.0
+
+### T15 Protection, watchdog, calibration and saving
+- T15.1 PASS: after upload `GRSTCAUSE` = `POWER,0x1`, `GTRIP` = `NONE`
+- T15.2 PASS: after `RESET` `GRSTCAUSE` = `RESET,0x2` (earlier bits cleared), `GTRIP` = `NONE`
+- T15.3 PASS: with readback testing on and the supply on, still `ON` at 4 s (holdoff), `OFF` at
+  6.5 s; `GTRIP` = `ADC`; `DIN,5` = `HIGH`
+- T15.4 PASS: `SDCPWR,ON` clears `GTRIP` to `NONE`
+- T15.5 PASS: `GDCBS,1` stays `3.00` during and after a ramp on channel 1
+- T15.6 PASS: a setpoint changed during a ramp (`4.00`) is kept after `SRPENA,FALSE`
+- T15.7 PASS: `GCAL,1` default `120.0000,32668.0000,120.0000,32668.0000`; `SCAL` set, read back,
+  kept over `SAVE` and `RESET`; m = 0, channel 5, 3 values and `GCAL,5` NAKed; defaults restored
+- T15.8 PASS: `CALCH,1` waited 3.5 s at each prompt without a watchdog restart (uptime kept
+  counting); `Readback could not be read, calibration not changed`; calibration unchanged
+- T15.8a PASS: `CALCH,1` with no input replied `Calibration cancelled, not changed` after 300 s;
+  no restart (uptime 5.27 minutes, `GRSTCAUSE` = `POWER,0x1`), calibration unchanged
+- T15.9 PASS: files saved by the previous build (no checksum) read by this build (`GDCBS,2` =
+  `7.50`); this build's files reload after `RESET` (`8.00`) and are read by the previous build
+  (`8.00`)
+- T15.10 PASS (test build with `-DWDT_TEST`): with the supply on, `WDTHANG` replied ACK; the port
+  dropped 1.9 s later and was back at 2.6 s; `GRSTCAUSE` = `WATCHDOG,0x10`, `GTRIP` = `WATCHDOG`,
+  `GDCPWR` = `OFF`, `DIN,5` = `HIGH`; `SDCPWR,ON` cleared it. The release build has no `WDTHANG`
+  and is byte-identical to the build tested here
+
+- T16 (real module and MIPS) not run: needs hardware
+
+### Regression of T0-T14 on this build
+- T0, T1, T2.1-T2.10, T2.11b-T2.12, T3.1, T7, T8, T10, T13.1, T13.4, T14: PASS. Expected
+  differences only: the version date (scripts updated), `CALCH` now reports
+  `Readback could not be read, calibration not changed` (T7.1/T7.2), and T3.2 now trips with `ADC`
+  (T3 rewritten in the test plan)
+- T2.11a, T4.1, T4.3, T4.8, T5, T6.3, T6.4, T9.3 failed in the first run because the J1/J2
+  loopback jumpers were not fitted (the previous build failed T4.1, T4.3 and T4.8 the same way).
+  Rerun with the jumpers fitted: all PASS (T9.3: A and D each rose 5 times about 1 s apart)
+- T8 rerun in order: T8.1-T8.17 PASS (T8.6 `1`, `0`; 200 `GVER` replies during a 10 mS script all
+  correct); T8.18 NOTE as before (`TSTOPALL`/`TSTARTALL` reply with the number of threads)

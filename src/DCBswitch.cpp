@@ -101,6 +101,23 @@
 //      pressing the program button. Turns the HV supply off and stops the generators first
 //    - Added RESET: restarts the firmware after turning the HV supply off and stopping the
 //      generators. Replaces the GAACE_Core debug RESET. Refused from scripts, works over TWI
+//    - Ramp generator no longer changes the DC bias setpoints: it drives the DACs directly and
+//      the setpoints are restored when it ends or is stopped. While it runs a ramped channel's
+//      readback is checked against the ramp's voltage range, so ramps no longer trip the supply
+//    - Readback check paused while a pulse generator drives a DC bias channel (the readbacks are
+//      not updated then); before, changing another setpoint could trip the supply falsely
+//    - Supply trips off if the readbacks cannot be read (ADC fault) with readback testing on
+//    - GTRIP reports why the supply was turned off (READBACK,ch,volts / ADC / WATCHDOG), cleared
+//      when the supply is turned on; also over TWI (GET_DCBS_TRIP)
+//    - Hardware watchdog (2 S) restarts a hung firmware with the supply off; GRSTCAUSE reports
+//      why the module last restarted
+//    - CALCH keeps the watchdog fed and cancels after 5 minutes without input, or when the
+//      TWITALK session it came from ends
+//    - SAVE writes to a temporary file and renames it, adds a checksum and NAKs on a write error;
+//      files saved by older firmware are still read
+//    - GCAL and SCAL read and set a channel's calibration
+//    - TWI EEPROM-emulation writes are range checked like the host commands, bad writes dropped
+//    - Readback holdoff is kept while readback testing is off
 //
 // Gordon Anderson
 //
@@ -126,7 +143,7 @@
 #include "DIN.h"
 #include "TWIext.h"
 
-const char *Version = "DCBswitch, version 1.3 Dec 19, 2026";
+const char *Version = "DCBswitch, version 1.3 Dec 20, 2026";
 
 // ============================================================================================
 // Settings and runtime state
@@ -210,6 +227,15 @@ volatile bool twiSerialActive = false;
 ringBuffer   *cmdRb = NULL;
 
 bool  enableRG = false;                              // Ramp generator enabled (SRPENA)
+static bool rampEnded = false;                       // Set when a ramp stops, Update() restarts the holdoff
+
+// Why the HV supply was last turned off by the firmware, see GTRIP. Kept until the supply is
+// turned on again. TRIP_WATCHDOG is set at boot after a watchdog restart.
+enum TripCause { TRIP_NONE = 0, TRIP_READBACK = 1, TRIP_ADC = 2, TRIP_WATCHDOG = 3 };
+static volatile uint8_t tripCause = TRIP_NONE;
+static volatile uint8_t tripChan  = 0;               // DC bias channel 1-4, for TRIP_READBACK
+static float    tripReadback      = 0;               // Readback that caused TRIP_READBACK, volts
+static uint32_t resetCause        = 0;               // SRC_SRSR at boot, see GRSTCAUSE
 
 // ============================================================================================
 // Host command table
@@ -225,6 +251,8 @@ Command dbsCmds[] =
   {"FORMAT",CMDfunction,0,(void *)formatFlashDrive,NULL, "Formats the flash storage, all data will be lost"},
   {"BLOAD",CMDfunction,0,(void *)bootloader,NULL,        "Jump to bootloader for firmware update over USB"},
   {"RESET",CMDfunction,0,(void *)softwareReset,NULL,     "Restart the firmware, HV supply off and generators stopped first"},
+  {"GRSTCAUSE",CMDfunction,0,(void *)getResetCause,NULL, "Returns why the module last restarted"},
+  {"GTRIP",CMDfunction,0,(void *)getTrip,NULL,           "Returns why the HV supply was turned off: NONE,READBACK,ADC,WATCHDOG"},
   {"STWIADD",CMDfunction,1,(void *)setTWIaddress,NULL,   "Sets the TWI address, hex"},
   {"GTWIADD",CMDfunction,0,(void *)getTWIaddress,NULL,   "Returns the TWI address, hex"},
   // DC bias voltage commands
@@ -242,6 +270,8 @@ Command dbsCmds[] =
   {"GTRGSW",CMDfunction,1,(void *)getSwitchTrigger,NULL, "Return FET switch follow input,switch#"},
   {"?RBTST",CMDbool,-1,(void *)&dcbs.rbTest,NULL,        "Enable read back testing if TRUE"},
   {"CALCH",CMDfunction,1,(void *)calibrate,NULL,         "Calibrate DCbias channel,channel#"},
+  {"GCAL",CMDfunction,1,(void *)getCal,NULL,             "Returns channel calibration,ch: DAC m,DAC b,ADC m,ADC b"},
+  {"SCAL",CMDfunction,5,(void *)setCal,NULL,             "Sets channel calibration,ch,DAC m,DAC b,ADC m,ADC b"},
   // Pulse generator command
   {"SPGENA",CMDfunction,2,(void *)setPGena,NULL,         "Set Pulse Generator enable,Ch,TRUE|FALSE"},
   {"GPGENA",CMDfunction,1,(void *)getPGena,NULL,         "Return Pulse Generator enable,Ch"},
@@ -427,6 +457,7 @@ bool processRamps(Ramps *ramps)
     if((periodUs == 0) || (rampCycle >= ramps->cycles))
     {
       ramps->generating = false;
+      rampEnded = true;             // Update() returns the outputs to their setpoints
       interrupts();
       return false;
     }
@@ -441,11 +472,39 @@ bool processRamps(Ramps *ramps)
     if(!r.enable) continue;
     float v;
     if(!rampValueAt(r, ramps->ctime, &v)) continue;
+    // The ramp drives the DAC directly and leaves the channel's setpoint alone, so the
+    // setpoint is restored when the ramp ends and a SAVE never stores a ramp value
     int ch = r.chan - 1;
-    dcbs.DCBV[ch] = v;
-    UpdateDACvalue(devAD5592, CS, &dcbs.DCBctrl[ch], &dcbs.DCBV[ch], &state.DCBV[ch], state.update);
+    UpdateDACvalue(devAD5592, CS, &dcbs.DCBctrl[ch], &v, &state.DCBV[ch], state.update);
   }
   return true;
+}
+
+// True while the ramp generator is driving DC bias channel ch (0-3).
+static bool rampDrives(int ch)
+{
+  if(!dcbs.ramps.generating) return false;
+  for(int i = 0; i < 2; i++)
+    if(dcbs.ramps.ramp[i].enable && (dcbs.ramps.ramp[i].chan == ch + 1)) return true;
+  return false;
+}
+
+// Voltage range a ramped channel can be at: its setpoint (held before a ramp's first point)
+// and every point of the enabled ramps that drive it. The readback trip uses this range while
+// the ramp runs, because the filtered readback cannot follow the ramp.
+static void rampRange(int ch, float *lo, float *hi)
+{
+  *lo = *hi = dcbs.DCBV[ch];
+  for(int i = 0; i < 2; i++)
+  {
+    const Ramp &r = dcbs.ramps.ramp[i];
+    if(!r.enable || (r.chan != ch + 1)) continue;
+    for(int j = 0; j < r.numTP; j++)
+    {
+      if(r.val[j] < *lo) *lo = r.val[j];
+      if(r.val[j] > *hi) *hi = r.val[j];
+    }
+  }
 }
 
 void rampTrigISR(void);
@@ -455,6 +514,7 @@ void rampTrigISR(void);
 static void rampStop(void)
 {
   for(int i = 0; i < 4; i++) din[i]->detach(rampTrigISR);
+  if(dcbs.ramps.generating) rampEnded = true;   // Update() returns the outputs to their setpoints
   dcbs.ramps.generating = false;
   enableRG = false;
 }
@@ -660,12 +720,14 @@ bool checkEnabled(int setHoldoff = 0)
 {
   static int holdoff = HOLDOFF;
 
-  if(!dcbs.rbTest) return false;
+  // Record a holdoff even while testing is off, so turning testing on after a change
+  // still waits for the outputs to settle
   if(setHoldoff > 0)
   {
     holdoff = setHoldoff;
     return false;
   }
+  if(!dcbs.rbTest) return false;
   if(holdoff > 0)
   {
     holdoff--;
@@ -674,41 +736,81 @@ bool checkEnabled(int setHoldoff = 0)
   return dcbs.pwrEnable;
 }
 
-// Periodic (100mS) thread. Writes changed DC bias setpoints to the DACs, filters
-// the ADC readbacks, drives the power supply enable and trips the supply off if any
-// readback differs from its setpoint by more than TRIPVOLTAGE.
-// DAC/ADC access is skipped while a pulse generator is driving a DC bias channel,
-// because the AD5592 SPI bus is then used from interrupt code.
+// Turns the HV supply off at once and records why, see GTRIP. ch is the DC bias channel 0-3
+// for TRIP_READBACK.
+static void tripSupply(uint8_t cause, int ch = 0)
+{
+  dcbs.pwrEnable  = false;
+  state.pwrEnable = false;
+  digitalWrite(PWROFF, HIGH);
+  tripCause    = cause;
+  tripChan     = (cause == TRIP_READBACK) ? ch + 1 : 0;
+  tripReadback = (cause == TRIP_READBACK) ? DCBrb[ch] : 0;
+}
+
+// Periodic (100mS) thread. Writes changed DC bias setpoints to the DACs, filters the ADC
+// readbacks, drives the power supply enable and trips the supply off if any readback differs
+// from its setpoint by more than TRIPVOLTAGE, or if the readbacks cannot be read.
+// While the ramp generator drives a channel its setpoint is not written (the ramp writes the
+// DAC) and its readback is checked against the ramp's voltage range instead. When the ramp
+// ends the setpoint is written again and the holdoff restarts.
+// DAC/ADC access and the readback check are skipped while a pulse generator is driving a DC
+// bias channel, because the AD5592 SPI bus is then used from interrupt code: the readbacks
+// are not updated, so they cannot be checked. Setpoint changes are applied when it stops.
 void Update()
 {
-  if(!pulseGenOwnsDAC(0) && !pulseGenOwnsDAC(1))
+  static int adcFailures = 0;
+  bool pgOwnsDAC = pulseGenOwnsDAC(0) || pulseGenOwnsDAC(1);
+  bool adcOK     = true;
+
+  if(rampEnded)
+  {
+    rampEnded = false;
+    checkEnabled(HOLDOFF);
+  }
+  if(!pgOwnsDAC)
   {
     for(int i = 0; i < 4; i++)
     {
+      if(rampDrives(i)) continue;
       if(dcbs.DCBV[i] != state.DCBV[i]) checkEnabled(HOLDOFF);
       UpdateDACvalue(devAD5592, CS, &dcbs.DCBctrl[i], &dcbs.DCBV[i], &state.DCBV[i], state.update);
     }
-    for(int i = 0; i < 4; i++) UpdateADCvalue(devAD5592, CS, &dcbs.DCBmon[i], &DCBrb[i], FILTER);
+    for(int i = 0; i < 4; i++)
+      if(!UpdateADCvalue(devAD5592, CS, &dcbs.DCBmon[i], &DCBrb[i], FILTER)) adcOK = false;
   }
   if((state.pwrEnable != dcbs.pwrEnable) || state.update)
   {
+    // Turning the supply on clears the record of the last trip
+    if(dcbs.pwrEnable && !state.pwrEnable) { tripCause = TRIP_NONE; tripChan = 0; }
     digitalWrite(PWROFF, dcbs.pwrEnable ? LOW : HIGH);
     state.pwrEnable = dcbs.pwrEnable;
     checkEnabled(HOLDOFF);
   }
+  state.update = false;
   // Look for readback errors and turn off supply if there is an error
-  if(checkEnabled())
+  if(!checkEnabled() || pgOwnsDAC)
   {
-    for(int i = 0; i < 4; i++)
+    adcFailures = 0;
+    return;
+  }
+  if(!adcOK)
+  {
+    // Readbacks that cannot be read cannot be checked: trip if it persists
+    if(++adcFailures >= ADCFAILLIMIT) tripSupply(TRIP_ADC);
+    return;
+  }
+  adcFailures = 0;
+  for(int i = 0; i < 4; i++)
+  {
+    float lo = dcbs.DCBV[i], hi = dcbs.DCBV[i];
+    if(rampDrives(i)) rampRange(i, &lo, &hi);
+    if((DCBrb[i] < lo - TRIPVOLTAGE) || (DCBrb[i] > hi + TRIPVOLTAGE))
     {
-      if(fabsf(DCBrb[i] - dcbs.DCBV[i]) > TRIPVOLTAGE)
-      {
-        dcbs.pwrEnable = false;
-        break;
-      }
+      tripSupply(TRIP_READBACK, i);
+      return;
     }
   }
-  state.update = false;
 }
 
 // Init the AD5592 (Analog and digital IO chip). Channels 0-3 are DAC outputs,
@@ -784,7 +886,11 @@ void receiveEventProcessor(int cmd)
       break;
     case SET_DCBS_PWR:
       if(!ReadByte(&b)) break;
-      dcbs.pwrEnable = b;
+      dcbs.pwrEnable = (b != 0);
+      break;
+    case GET_DCBS_TRIP:
+      SendByte(tripCause);
+      SendByte(tripChan);
       break;
     case GET_DCBS_PWR:
       SendByte(dcbs.pwrEnable);
@@ -820,7 +926,7 @@ void receiveEventProcessor(int cmd)
       break;
     case SET_DCBS_RBTST:
       if(!ReadByte(&b)) break;
-      dcbs.rbTest = b;
+      dcbs.rbTest = (b != 0);
       break;
     default:
       break;
@@ -917,12 +1023,63 @@ void requestEvent(void)
   for(int i = 0; i < num; i++) Wire.write(sb.read());
 }
 
+// Range checks for the settings, the same ranges the host commands accept. Used for the TWI
+// EEPROM-emulation writes, which put raw bytes into the settings.
+static bool isBool(const bool &b)    { uint8_t v; memcpy(&v, &b, 1); return v <= 1; }
+static bool isLevel(int l)           { return (l == RISING) || (l == FALLING) || (l == CHANGE); }
+static bool isInput(char c)          { return (c == 0) || ((c >= 'Q') && (c <= 'T')); }
+static bool inRangeF(float v, float lo, float hi) { return isfinite(v) && (v >= lo) && (v <= hi); }
+static bool inRangeI(int v, int lo, int hi)       { return (v >= lo) && (v <= hi); }
+static bool validCal(float m, float b) { return isfinite(m) && isfinite(b) && (m != 0); }
+
+static bool validSettings(const DCBswitch &d)
+{
+  if(d.Signature != SIGNATURE) return false;
+  if(!inRangeI(d.TWIadd, 0x08, 0x77)) return false;
+  if(!isBool(d.pwrEnable) || !isBool(d.rbTest)) return false;
+  for(int i = 0; i < 4; i++)
+  {
+    if(!inRangeF(d.DCBV[i], -250, 250)) return false;
+    if(!inRangeI(d.DCBctrl[i].Chan, 0, 7) || !validCal(d.DCBctrl[i].m, d.DCBctrl[i].b)) return false;
+    if(!inRangeI(d.DCBmon[i].Chan, 0, 7)  || !validCal(d.DCBmon[i].m, d.DCBmon[i].b)) return false;
+  }
+  for(int i = 0; i < 2; i++)
+  {
+    const PulseGen &p = d.PG[i];
+    if(!isBool(p.enable) || !isBool(p.reTrig)) return false;
+    if(!isInput(p.armTrig) || !isInput(p.trig)) return false;
+    if(!isLevel(p.armLevel) || !isLevel(p.trigLevel)) return false;
+    if(!inRangeI(p.skip, 0, 10000) || !inRangeI(p.delay, 0, 10000000)) return false;
+    if(!inRangeI(p.width, 0, 10000000) || !inRangeI(p.period, 0, 10000000)) return false;
+    if(!inRangeI(p.numPulse, 0, 1000000) || !inRangeI(p.outputCh, 0, 4)) return false;
+    if((p.trigOut != 0) && ((p.trigOut < 'A') || (p.trigOut > 'D'))) return false;
+    if((p.trigFET != 0) && (p.trigFET != '1') && (p.trigFET != '2')) return false;
+    if(!inRangeF(p.pulseV, -250, 250)) return false;
+  }
+  const Ramps &r = d.ramps;
+  if(!isInput(r.trig) || !isLevel(r.trigLevel)) return false;
+  if(!inRangeI(r.cycles, 1, 1000000) || !inRangeF(r.period, 0, 10000)) return false;
+  for(int i = 0; i < 2; i++)
+  {
+    const Ramp &rp = r.ramp[i];
+    if(!isBool(rp.enable) || !inRangeI(rp.chan, 1, 4) || !inRangeI(rp.numTP, 0, MAXRAMPPOINTS)) return false;
+    for(int j = 0; j < rp.numTP; j++)
+      if(!inRangeF(rp.tp[j], 0, 10000) || !inRangeF(rp.val[j], -250, 250)) return false;
+  }
+  return true;
+}
+
 // Called from loop(). Applies one queued TWI EEPROM-emulation write (see
 // TWIdataWrite) to the settings structure, outside of interrupt context.
+// The write is tried on a copy first and dropped if any setting would be out of range.
+// The ramp generator's run state (generating, ctime, stime) is never written over TWI.
 void processDatagrams(void)
 {
   int     address, num;
   uint8_t buf[32];
+  static DCBswitch trial;
+  const int runFirst = offsetof(DCBswitch, ramps) + offsetof(Ramps, generating);
+  const int runLast  = offsetof(DCBswitch, ramps) + offsetof(Ramps, stime) + sizeof(uint32_t);
 
   if(!db.available()) return;
   address  =  db.read();
@@ -935,10 +1092,14 @@ void processDatagrams(void)
   }
   for(int i = 0; i < num; i++) buf[i] = db.read();
   // Only write if the transfer was clean and stays inside the data structure
-  if(db.read() && (address + num <= (int)sizeof(DCBswitch)))
-  {
-    for(int i = 0; i < num; i++) dataPtr[address + i] = buf[i];
-  }
+  if(!db.read() || (address + num > (int)sizeof(DCBswitch))) return;
+  trial = dcbs;
+  uint8_t *t = (uint8_t *)&trial;
+  for(int i = 0; i < num; i++)
+    if((address + i < runFirst) || (address + i >= runLast)) t[address + i] = buf[i];
+  if(!validSettings(trial)) return;
+  for(int i = 0; i < num; i++)
+    if((address + i < runFirst) || (address + i >= runLast)) dataPtr[address + i] = buf[i];
 }
 
 // ============================================================================================
@@ -1206,8 +1367,48 @@ static void syncCommandStream(void)
 
 // Powers down the HV supply, configures digital IO, mounts the flash file system, restores
 // saved settings, registers the command tables and starts the TWI slave and AD5592.
+// ============================================================================================
+// Watchdog. WDOG1 restarts the processor if loop() stops running for WDT_TIMEOUT seconds, so a
+// hung firmware does not leave the HV supply on. The module then starts as at power up, supply
+// off, and GTRIP reports WATCHDOG. Once enabled the watchdog cannot be turned off (until reset).
+// ============================================================================================
+
+static void watchdogStart(void)
+{
+  CCM_CCGR3 |= CCM_CCGR3_WDOG1(3);    // Clock the watchdog
+  WDOG1_WMCR = 0;                     // Disable the 16 S power-down counter
+  // WT: timeout = (WT + 1) * 0.5 S. SRS and WDA kept at 1 (no software reset, no WDOG_B)
+  WDOG1_WCR = WDOG_WCR_WT(WDT_TIMEOUT * 2 - 1) | WDOG_WCR_SRS | WDOG_WCR_WDA | WDOG_WCR_WDE;
+}
+
+static inline void watchdogFeed(void)
+{
+  WDOG1_WSR = 0x5555;
+  WDOG1_WSR = 0xAAAA;
+}
+
+#ifdef WDT_TEST
+// Test builds only (build flag -DWDT_TEST): stops loop() so the watchdog restart can be tested.
+static void watchdogHang(void)
+{
+  cp.sendACK();
+  Serial.flush();
+  while(true);
+}
+static Command testCmds[] = {
+  {"WDTHANG",CMDfunction,0,(void *)watchdogHang,NULL,    "Test build: hang to test the watchdog"},
+  {NULL}
+};
+static CommandList testList = {testCmds, NULL};
+#endif
+
 void setup()
 {
+  // Why the processor restarted. The SRC_SRSR bits stay set until written back as 1s.
+  resetCause = SRC_SRSR;
+  SRC_SRSR = resetCause;
+  if(resetCause & (SRC_SRSR_WDOG_RST_B | SRC_SRSR_WDOG3_RST_B)) tripCause = TRIP_WATCHDOG;
+
   // Turn off the HV power supply
   pinMode(PWROFF, OUTPUT); digitalWrite(PWROFF, HIGH);
   // Digital inputs Q..T, the DIN constructor sets the pin mode
@@ -1231,6 +1432,9 @@ void setup()
   cp.registerCommands(dbg.debugCommands());
   cp.registerCommands(tcmds.threadCmdList());       // TLIST, ?TENA, ?TINT...
   cp.registerCommands(scripts.scriptCmdList());     // SCRIPTLOAD, GSCRIPTST...
+#ifdef WDT_TEST
+  cp.registerCommands(&testList);
+#endif
   scripts.registerSyscalls(scriptSyscalls, sizeof(scriptSyscalls) / sizeof(scriptSyscalls[0]));
   restoreSavedScripts();          // Needs the syscall table hash, so after registerSyscalls()
   dbg.registerDebugFunction(Debug);
@@ -1251,6 +1455,7 @@ void setup()
 
   AD5592init(CS);
   state.update = true;            // Force Update() to write all outputs
+  watchdogStart();
 }
 
 // Services commands, the update thread, ramp generation and pulse generator (re)arming.
@@ -1259,6 +1464,7 @@ void loop()
 {
   static bool PGenable[2] = {false,false};
 
+  watchdogFeed();
   syncCommandStream();
   cp.processStreams();
   cp.processCommands();
@@ -1288,23 +1494,69 @@ void loop()
 // Host commands: system
 // ============================================================================================
 
+// Calibration file layout, the same bytes older firmware wrote one channel at a time.
+typedef struct
+{
+  DACchan ctrl[4];
+  ADCchan mon[4];
+} CalData;
+
+// Writes data and its FNV-1a checksum to name.tmp, then renames it over name. LittleFS renames
+// atomically, so a power loss leaves either the old file or the new one. Returns false on any
+// write error, the old file is then kept.
+static bool writeFileSafe(const char *name, const void *data, size_t len)
+{
+  char tmp[20];
+  snprintf(tmp, sizeof(tmp), "%s.tmp", name);
+  myfs.remove(tmp);
+  File f = myfs.open(tmp, FILE_WRITE);
+  if(!f) return false;
+  uint32_t sum = fnv1a((const uint8_t *)data, len);
+  bool ok = (f.write((const uint8_t *)data, len) == len) &&
+            (f.write((const uint8_t *)&sum, sizeof(sum)) == sizeof(sum));
+  f.close();
+  if(ok) ok = myfs.rename(tmp, name);
+  if(!ok) myfs.remove(tmp);
+  return ok;
+}
+
+// Reads a file written by writeFileSafe(). A file of exactly len bytes, saved by firmware
+// before version 1.3 without a checksum, is also accepted. Returns false if the file is
+// missing, the wrong size or the checksum does not match.
+static bool readFileSafe(const char *name, void *data, size_t len)
+{
+  File f = myfs.open(name, FILE_READ);
+  if(!f) return false;
+  size_t size = f.size();
+  bool   ok   = false;
+  if(size == len) ok = (f.read(data, len) == len);
+  else if(size == len + sizeof(uint32_t))
+  {
+    uint32_t sum;
+    ok = (f.read(data, len) == len) && (f.read(&sum, sizeof(sum)) == sizeof(sum)) &&
+         (sum == fnv1a((const uint8_t *)data, len));
+  }
+  f.close();
+  return ok;
+}
+
 // SAVE command. Writes the settings and, separately, the calibration data to flash.
 // The separate "cal" file lets calibration survive a settings structure change.
+// NAK if either file could not be written.
 void SaveSettings(void)
 {
+  static CalData cal;
+
   if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(0)) return;
   dcbs.Signature = SIGNATURE;
-  myfs.remove("config");
-  systemData = myfs.open("config", FILE_WRITE);
-  systemData.write(&dcbs, sizeof(DCBswitch));
-  systemData.close();
-
-  myfs.remove("cal");
-  systemData = myfs.open("cal", FILE_WRITE);
-  for(int i = 0; i < 4; i++) systemData.write(&dcbs.DCBctrl[i], sizeof(DACchan));
-  for(int i = 0; i < 4; i++) systemData.write(&dcbs.DCBmon[i], sizeof(ADCchan));
-  systemData.close();
+  memcpy(cal.ctrl, dcbs.DCBctrl, sizeof(cal.ctrl));
+  memcpy(cal.mon,  dcbs.DCBmon,  sizeof(cal.mon));
+  if(!writeFileSafe("config", &dcbs, sizeof(DCBswitch)) || !writeFileSafe("cal", &cal, sizeof(CalData)))
+  {
+    cp.sendNAK(ERR_EEPROMWRITE);
+    return;
+  }
   cp.sendACK();
 }
 
@@ -1316,19 +1568,15 @@ void SaveSettings(void)
 bool Restore(void)
 {
   static DCBswitch dcb;
+  static CalData   cal;
 
-  dcb.Signature = 0;
-  systemData = myfs.open("cal", FILE_READ);
-  if(systemData)
+  if(readFileSafe("cal", &cal, sizeof(CalData)))
   {
-    for(int i = 0; i < 4; i++) systemData.read(&dcbs.DCBctrl[i], sizeof(DACchan));
-    for(int i = 0; i < 4; i++) systemData.read(&dcbs.DCBmon[i], sizeof(ADCchan));
-    systemData.close();
+    memcpy(dcbs.DCBctrl, cal.ctrl, sizeof(cal.ctrl));
+    memcpy(dcbs.DCBmon,  cal.mon,  sizeof(cal.mon));
   }
-  systemData = myfs.open("config", FILE_READ);
-  if(!systemData) return false;
-  systemData.read(&dcb, sizeof(DCBswitch));
-  systemData.close();
+  dcb.Signature = 0;
+  if(!readFileSafe("config", &dcb, sizeof(DCBswitch))) return false;
   if(dcb.Signature != SIGNATURE) return false;
   dcb.pwrEnable = dcbs.pwrEnable;   // Never enable the supply from saved settings
   rampStop();                       // Stop the ramp generator and release its trigger
@@ -1402,6 +1650,78 @@ static void stopForRestart(void)
     dcbs.PG[i].enable = false;
   }
 }
+
+// GRSTCAUSE command. Returns why the processor last restarted: POWER (power up), RESET (RESET
+// command, firmware update or CPU lockup), WATCHDOG, or OTHER, then the raw SRC_SRSR value.
+void getResetCause(void)
+{
+  if(!cp.checkExpectedArgs(0)) return;
+  cp.sendACK(false);
+  if(resetCause & (SRC_SRSR_WDOG_RST_B | SRC_SRSR_WDOG3_RST_B)) cp.print("WATCHDOG");
+  else if(resetCause & SRC_SRSR_LOCKUP_SYSRESETREQ) cp.print("RESET");
+  else if(resetCause & SRC_SRSR_IPP_RESET_B) cp.print("POWER");
+  else cp.print("OTHER");
+  char hex[16];
+  snprintf(hex, sizeof(hex), ",0x%lX", (unsigned long)resetCause);
+  cp.println(hex);
+}
+
+// GTRIP command. Returns why the firmware last turned the HV supply off: NONE, READBACK,ch,volts
+// (a readback was outside its limits), ADC (the readbacks could not be read) or WATCHDOG (the
+// firmware stopped and the watchdog restarted it). Cleared when the supply is turned on.
+void getTrip(void)
+{
+  if(!cp.checkExpectedArgs(0)) return;
+  cp.sendACK(false);
+  switch(tripCause)
+  {
+    case TRIP_READBACK:
+      cp.print("READBACK,"); cp.print((int)tripChan); cp.print(","); cp.println(tripReadback);
+      break;
+    case TRIP_ADC:      cp.println("ADC");      break;
+    case TRIP_WATCHDOG: cp.println("WATCHDOG"); break;
+    default:            cp.println("NONE");     break;
+  }
+}
+
+static int readDCBchannel(void);
+
+// GCAL,ch. Returns the channel's calibration: DAC m, DAC b, ADC m, ADC b, as used by
+// counts = value * m + b. Record these to restore a module's calibration with SCAL.
+void getCal(void)
+{
+  int ch;
+
+  if(!cp.checkExpectedArgs(1)) return;
+  if((ch = readDCBchannel()) < 0) return;
+  cp.sendACK(false);
+  cp.print(dcbs.DCBctrl[ch].m, 4); cp.print(",");
+  cp.print(dcbs.DCBctrl[ch].b, 4); cp.print(",");
+  cp.print(dcbs.DCBmon[ch].m, 4);  cp.print(",");
+  cp.println(dcbs.DCBmon[ch].b, 4);
+}
+
+// SCAL,ch,DAC m,DAC b,ADC m,ADC b. Sets the channel's calibration, for example to restore
+// values recorded with GCAL. Use SAVE to keep it. Refused from scripts.
+void setCal(void)
+{
+  int   ch;
+  float v[4];
+
+  if(scriptBlocked()) return;
+  if(!cp.checkExpectedArgs(5)) return;
+  if((ch = readDCBchannel()) < 0) return;
+  for(int i = 0; i < 4; i++)
+    if(!cp.getValue(&v[i], -1.0e7, 1.0e7)) {cp.sendNAK(ERR_BADARG); return;}
+  if(!validCal(v[0], v[1]) || !validCal(v[2], v[3])) {cp.sendNAK(ERR_BADARG); return;}
+  dcbs.DCBctrl[ch].m = v[0];
+  dcbs.DCBctrl[ch].b = v[1];
+  dcbs.DCBmon[ch].m  = v[2];
+  dcbs.DCBmon[ch].b  = v[3];
+  state.update = true;              // Rewrite the DACs with the new calibration
+  cp.sendACK();
+}
+
 
 // FORMAT command. Erases the flash file system.
 void formatFlashDrive(void)
@@ -1507,26 +1827,65 @@ void getDCBpwr(void)
   cp.println(dcbs.pwrEnable ? "ON" : "OFF");
 }
 
+// CALCH input wait. Called repeatedly while CALCH waits for a typed value: keeps the watchdog
+// fed, and cancels the calibration (by ending the input line) after CALTIMEOUT without input,
+// or when CALCH came over TWI and the TWITALK session has ended.
+static uint32_t calStart;
+static bool     calViaTWI, calCancel;
+static void calibrateWait(void)
+{
+  watchdogFeed();
+  if(calCancel) return;
+  if(((millis() - calStart) > CALTIMEOUT) || (calViaTWI && !twiSerialActive))
+  {
+    calCancel = true;
+    cp.rb->put('\n');
+  }
+}
+
+// Asks for a measured voltage for CALCH. Returns false if the calibration was cancelled.
+static bool calibrateInput(float *v)
+{
+  calStart = millis();
+  *v = cp.userInputFloat("Enter measured voltage: ", calibrateWait);
+  return !calCancel;
+}
+
 // CALCH,channel. Interactive two point calibration of a DC bias channel's DAC and
 // readback ADC. The user measures the output at 0 V and 125 V setpoints.
+// While CALCH waits for input nothing else runs, including the readback protection.
 void calibrate(void)
 {
-  int ch,DAC0,DAC1;
+  int   ch,DAC0,DAC1,ADC0,ADC1;
+  float V0,V1;
 
   if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(1)) return;
   if((ch = readDCBchannel()) < 0) return;
   cp.sendACK(false);
   cp.print("Calibrate DCbias channel: "); cp.println(ch + 1);
+  calViaTWI = twiSerialActive;
+  calCancel = false;
   // Set voltage to 0 and read the actual voltage and the readback ADC counts
   AD5592writeDAC(CS, dcbs.DCBctrl[ch].Chan, DAC0 = Value2Counts(0, &dcbs.DCBctrl[ch]));
-  float V0 = cp.userInputFloat("Enter measured voltage: ");
-  int ADC0 = AD5592readADC(CS, dcbs.DCBmon[ch].Chan, 10);
+  bool ok = calibrateInput(&V0);
+  ADC0 = AD5592readADC(CS, dcbs.DCBmon[ch].Chan, 10);
   // Set voltage to 125 and read the actual voltage and the readback ADC counts
-  AD5592writeDAC(CS, dcbs.DCBctrl[ch].Chan, DAC1 = Value2Counts(125.0, &dcbs.DCBctrl[ch]));
-  float V1 = cp.userInputFloat("Enter measured voltage: ");
-  int ADC1 = AD5592readADC(CS, dcbs.DCBmon[ch].Chan, 10);
-  if(fabsf(V0 - V1) < 1.0)
+  if(ok)
+  {
+    AD5592writeDAC(CS, dcbs.DCBctrl[ch].Chan, DAC1 = Value2Counts(125.0, &dcbs.DCBctrl[ch]));
+    ok = calibrateInput(&V1);
+    ADC1 = AD5592readADC(CS, dcbs.DCBmon[ch].Chan, 10);
+  }
+  if(!ok)
+  {
+    cp.println("Calibration cancelled, not changed");
+  }
+  else if((ADC0 < 0) || (ADC1 < 0))
+  {
+    cp.println("Readback could not be read, calibration not changed");
+  }
+  else if(fabsf(V0 - V1) < 1.0)
   {
     // The two points must differ to fit a line, keep the existing calibration
     cp.println("Measured voltages are too close, calibration not changed");

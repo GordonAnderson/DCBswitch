@@ -102,8 +102,8 @@ the first argument. Use the built-in help for the full list with descriptions. M
 
 | Group | Commands |
 |-------|----------|
-| System | `GVER`, `?NAME`, `SAVE`, `RESTORE`, `FORMAT`, `BLOAD` (bootloader for firmware update), `RESET` (restart the firmware: HV supply off and generators stopped first, settings and scripts reloaded; refused from scripts), `STWIADD`/`GTWIADD` (hex, valid 0x08–0x77, applied after `SAVE` and reset) |
-| DC bias | `SDCBS`/`GDCBS`, `GDCBSV` (readback), `SDCPWR`/`GDCPWR`, `?RBTST`, `CALCH` |
+| System | `GVER`, `?NAME`, `SAVE`, `RESTORE`, `FORMAT`, `BLOAD` (bootloader for firmware update), `RESET` (restart the firmware: HV supply off and generators stopped first, settings and scripts reloaded; refused from scripts), `GRSTCAUSE` (why the module last restarted: `POWER`, `RESET`, `WATCHDOG` or `OTHER`, then the raw reset status), `STWIADD`/`GTWIADD` (hex, valid 0x08–0x77, applied after `SAVE` and reset) |
+| DC bias | `SDCBS`/`GDCBS`, `GDCBSV` (readback), `SDCPWR`/`GDCPWR`, `?RBTST`, `GTRIP` (why the supply was turned off: `NONE`, `READBACK,ch,volts`, `ADC`, `WATCHDOG`; cleared by turning the supply on), `CALCH`, `GCAL,ch`/`SCAL,ch,DAC m,DAC b,ADC m,ADC b` (read and set a channel's calibration; `SAVE` to keep) |
 | Digital IO and FETs | `SDIO`/`GDIO`, `SSW`/`GSW`, `PSW`, `STRGSW`/`GTRGSW` |
 | Pulse generator | `SPG*` / `GPG*`: `ENA`, `RET`, `ARMT`, `ARML`, `TRG`, `TRGL`, `SKIP`, `DLY`, `WDTH`, `TRGO`, `TRGF`, `OUTCH`, `PV`, `NUM`, `PER` |
 | Ramp generator | `SRPENA`/`GRPENA`, `SRPTRG`, `SRPTRGL`, `SRPDCBC`, `SRPCHENA`, `SRAMP`/`GRAMP`, `SRPPER`, `SRPCYC` (and `G` forms) |
@@ -139,7 +139,7 @@ Then start it and set its rate with the thread commands: `STENA,Script0,TRUE`, `
   `GSCRIPTSAVED,<slot>` reports `NONE`, `BAD`, or `OK|STALE,<autorun>,<interval>,<bytes>`. A
   saved script compiled against a different syscall table (`STALE`) or a damaged file (`BAD`) is not
   loaded. `FORMAT` deletes saved scripts too.
-- `CALCH`, `SAVE`, `FORMAT`, `PSW`, `SCRIPTSAVE`, `SCRIPTRESTORE` and `SCRIPTERASE` are refused (NAK)
+- `CALCH`, `SCAL`, `SAVE`, `FORMAT`, `PSW`, `BLOAD`, `RESET`, `SCRIPTSAVE`, `SCRIPTRESTORE` and `SCRIPTERASE` are refused (NAK)
   when called from a script.
 - Scripts can set DC bias voltages and turn the HV supply on. The readback trip still applies.
 - The `Update` thread writes the DACs and runs the readback trip. It is protected from `TSTOPALL`
@@ -180,7 +180,13 @@ The module is an I2C slave (default address 0x54). Because MIPS expects a serial
 
 ## Safety notes
 
-- The HV supply, pulse generators and ramp generator are off at boot, even if settings were saved with them on. `RESTORE` leaves the supply as it is and stops the pulse generators and the ramp generator, including a ramp waiting for its trigger input. Only an explicit command (`SDCPWR,ON`, `SPGENA`, `SRPENA` or the MIPS equivalent) starts them. If a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V) after the holdoff, the supply is switched off.
+- The HV supply, pulse generators and ramp generator are off at boot, even if settings were saved with them on. `RESTORE` leaves the supply as it is and stops the pulse generators and the ramp generator, including a ramp waiting for its trigger input. Only an explicit command (`SDCPWR,ON`, `SPGENA`, `SRPENA` or the MIPS equivalent) starts them.
+- Readback protection (`?RBTST`, on by default): 5 s after any change, if a readback differs from its setpoint by more than `TRIPVOLTAGE` (5 V), or the readbacks cannot be read for 3 updates in a row (AD5592 fault), the supply is switched off and `GTRIP` records why (also over TWI, `GET_DCBS_TRIP` 0x47). On a bare Teensy there is no AD5592, so the supply trips with `ADC` unless readback testing is off.
+- The ramp generator writes the DACs itself and never changes the DC bias setpoints; when it ends or is stopped the channels return to their setpoints and the 5 s holdoff restarts. While it runs, a ramped channel's readback is checked against the range of its setpoint and ramp points.
+- While a pulse generator drives a DC bias channel the readbacks are not updated (the AD5592 bus is used from the pulse interrupts), so the readback check is paused and setpoint changes wait until the generator stops.
+- A hardware watchdog restarts the processor if `loop()` stops for 2 s; the module starts with the supply off and `GTRIP`/`GRSTCAUSE` report `WATCHDOG`. `CALCH` keeps the watchdog fed while it waits for input and gives up after 5 minutes, or when the `TWITALK` session it came from ends. Nothing else runs while `CALCH` waits, including the readback check.
+- `SAVE` writes each file to a temporary file with a checksum and renames it over the old one, so a power loss leaves the old or the new settings; it NAKs if the write fails. Files saved by older firmware (no checksum) are still read.
+- MIPS EEPROM-emulation writes are checked against the same ranges as the commands; a write that would make any setting invalid is dropped.
 - Pulse generator and ramp settings are applied immediately; keep outputs disconnected when experimenting.
 
 ## Known issues / to review
@@ -190,7 +196,6 @@ Found during the PlatformIO port review and left unchanged because they need har
 - `myfs.begin(0x1024 * 64)` in `setup()`: 0x1024 looks like a typo for 1024. Changing it alters the flash file system size, so saved settings would be lost.
 - `GET_DCBS_VRB` (0x42) is defined but unused; the voltage readbacks are returned for `GET_DCBS_RBTST` (0x46). Confirm which code MIPS uses.
 - Several ISR-shared fields (`dcbs.PG[].enable`, DIN callback tables) are not `volatile`.
-- While a pulse generator drives a DC bias channel, `Update()` stops writing the DACs and reading the ADCs, but the readback trip test keeps running on the last readbacks. Changing a setpoint (`SDCBS`) in that state can trip the supply off.
 - A pulse generator with width 0 or pulse count 0 never finishes its sequence, so it is not re-armed or disabled.
 - `SET_DCBS_FETPULSE` (TWI) waits for the pulse width (up to 10 ms) inside the I2C interrupt.
 - `SRAMP` does not check that time points increase, and leaves a partly updated table if an argument is bad.
