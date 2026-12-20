@@ -422,8 +422,8 @@ disappears briefly and comes back under the same name; reopen it. T14.5 needs a 
 
 ## T15 Protection, watchdog, calibration and saving
 
-New in this firmware. T15.10 needs a test build with `-DWDT_TEST` (adds `WDTHANG`); flash the
-release build again afterwards.
+New in this firmware. T15.10 and T15.11 need a test build, `PLATFORMIO_BUILD_FLAGS="-DTEST_BUILD"
+pio run` (adds `WDTHANG` and `TFETPULSE`); flash the release build again afterwards.
 
 | ID | Steps | Expected |
 |----|-------|----------|
@@ -438,6 +438,7 @@ release build again afterwards.
 | T15.8a | `CALCH,1`; send nothing for 5 minutes 10 s | `Calibration cancelled, not changed`; the board answers `GVER` |
 | T15.9 | Flash the previous release hex, `SDCBS,2,7.5`; `SAVE`. Flash this build: `GDCBS,2`. `SDCBS,2,8`; `SAVE`; `SDCBS,2,1`; `RESET`; `GDCBS,2`. Flash the previous hex: `GDCBS,2`. Flash this build. Cleanup `SDCBS,2,0`; `SAVE` | `7.50` (reads files without a checksum); `8.00`; `8.00` (older firmware reads the new files) |
 | T15.10 | Test build: `SRBTST,FALSE`; `SDCPWR,ON`; `WDTHANG` | ACK; the port disappears about 2 s later and comes back; `GRSTCAUSE` = `WATCHDOG,0x10`; `GTRIP` = `WATCHDOG`; `GDCPWR` = `OFF`; `DIN,5` = `HIGH`. `SDCPWR,ON`; `GTRIP` = `NONE` |
+| T15.11 | Test build: send `TFETPULSE,<sw>,<width>` and `GVER` together and time the `GVER` reply, for each switch with widths 1 and 10000; then `PSW,<sw>,10000` the same way. `GSW,1`; `GSW,2`. `SSW,1,1`; `SSW,2,1`; `TFETPULSE,1,5000`; `TFETPULSE,2,5000`; `GSW,1`; `GSW,2`. `TFETPULSE,3,10`; `TFETPULSE,1,0`; `TFETPULSE,1,10001` | ACK first; `GVER` after about 0.3 ms for width 1 and about 10.4 ms for 10000, the same as `PSW` (the TWI pulse is made by the main loop); `0`, `0`; switches back to `1`, `1` after the pulses; NAK ×3 |
 
 ## T16 Protection on a real module (hardware)
 
@@ -456,6 +457,7 @@ controller. Start with all outputs unloaded and readback testing on (`SRBTST,TRU
 | T16.8 | MIPS: `SDCBS,1,300` (out of range) | NAK from MIPS; module setpoint unchanged |
 | T16.9 | MIPS: trip as in T16.2 | MIPS `GDCBSPWR` = `OFF`. Reading the trip cause over TWI (`GET_DCBS_TRIP`, 0x47) needs a MIPS firmware update |
 | T16.10 | `CALCH,1` with a voltmeter, complete both points; `GCAL,1`; `SAVE` | Calibration as before; `GCAL` values match the printed m and b. Record them for the module |
+| T16.11 | MIPS: `PDCBSSW,1,5000` with a scope on FET switch 1, while a pulse generator runs | A 5 mS pulse; the pulse generator output is not disturbed. Note: `PDCBSSW` has a known MIPS firmware issue and may need a MIPS fix first |
 
 ## Finish
 

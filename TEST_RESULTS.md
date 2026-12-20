@@ -200,6 +200,11 @@ skipped (no MIPS controller).
   `GDCPWR` = `OFF`, `DIN,5` = `HIGH`; `SDCPWR,ON` cleared it. The release build has no `WDTHANG`
   and is byte-identical to the build tested here
 
+- T15.11 PASS (test build with `-DTEST_BUILD`): `GVER` sent with the pulse request answered
+  after 0.3 ms for width 1 and 10.4 ms for width 10000 on both switches, the same as
+  `PSW,<sw>,10000` (10.4 ms), so the TWI pulse is made by the main loop; ACK came first; switches
+  restored to off and to on; bad switch and widths NAKed. Release build has no `TFETPULSE`, T4
+  rerun PASS
 - T16 (real module and MIPS) not run: needs hardware
 
 ### Regression of T0-T14 on this build

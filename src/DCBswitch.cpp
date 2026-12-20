@@ -109,6 +109,7 @@
 //    - Supply trips off if the readbacks cannot be read (ADC fault) with readback testing on
 //    - GTRIP reports why the supply was turned off (READBACK,ch,volts / ADC / WATCHDOG), cleared
 //      when the supply is turned on; also over TWI (GET_DCBS_TRIP)
+//    - TWI FET pulse (SET_DCBS_FETPULSE) is made by loop(), not by busy-waiting in the TWI ISR
 //    - Hardware watchdog (2 S) restarts a hung firmware with the supply off; GRSTCAUSE reports
 //      why the module last restarted
 //    - CALCH keeps the watchdog fed and cancels after 5 minutes without input, or when the
@@ -213,6 +214,9 @@ int   FETs[2]       = {SW1,SW2};
 int   FETon[2]      = {LOW,HIGH};
 int   FEToff[2]     = {HIGH,LOW};
 char  FETfollow[2]  = {0,0};                         // Input the switch follows: 0 or 'Q'..'T'
+// FET pulse requested over TWI, width in uS or 0. The TWI ISR only records the request and
+// loop() makes the pulse, so the ISR does not busy-wait for the pulse width.
+volatile int16_t FETpulseReq[2] = {0,0};
 
 // TWI interface state
 SerialBuffer sb;                                     // Replies queued for the TWI master
@@ -393,6 +397,21 @@ static void pulseFET(int sw, int width)
   digitalWrite(FETs[sw], !level);
   delayMicroseconds(width);
   digitalWrite(FETs[sw], level);
+}
+
+// Called from loop(). Makes the FET pulses requested over TWI (SET_DCBS_FETPULSE), the same way
+// PSW does: the main loop waits for the pulse width with interrupts enabled, so the pulse
+// generators, inputs and TWI keep running. The pulse starts at the next pass of loop().
+static void serviceFETpulses(void)
+{
+  for(int i = 0; i < 2; i++)
+  {
+    noInterrupts();
+    int width = FETpulseReq[i];
+    FETpulseReq[i] = 0;
+    interrupts();
+    if(width > 0) pulseFET(i, width);
+  }
 }
 
 // ISR body for a FET switch that follows a digital input (STRGSW command).
@@ -910,7 +929,7 @@ void receiveEventProcessor(int cmd)
       if(!ReadByte(&b)) break;      // Read the FET switch number, 1|2
       if(!Read16bitInt(&w)) break;  // Read width 1 to 10000 uS
       if(((b != 1) && (b != 2)) || (w < 1) || (w > 10000)) break;
-      pulseFET(b-1, w);             // Note: blocks the TWI ISR for the pulse width
+      FETpulseReq[b-1] = w;         // loop() makes the pulse, see serviceFETpulses()
       break;
     case SET_DCBS_SWFOL:
       if(!ReadByte(&b)) break;      // Read the FET switch number, 1|2
@@ -1387,16 +1406,27 @@ static inline void watchdogFeed(void)
   WDOG1_WSR = 0xAAAA;
 }
 
-#ifdef WDT_TEST
-// Test builds only (build flag -DWDT_TEST): stops loop() so the watchdog restart can be tested.
+#ifdef TEST_BUILD
+// Test builds only (build flag -DTEST_BUILD), for paths a bare Teensy cannot reach otherwise.
+// WDTHANG stops loop() so the watchdog restart can be tested.
 static void watchdogHang(void)
 {
   cp.sendACK();
   Serial.flush();
   while(true);
 }
+// TFETPULSE,switch,width. Makes the same FET pulse request as the TWI SET_DCBS_FETPULSE command.
+static void testFETpulse(void)
+{
+  int sw, width;
+  if(!cp.checkExpectedArgs(2)) return;
+  if(!cp.getValue(&sw, 1, 2) || !cp.getValue(&width, 1, 10000)) {cp.sendNAK(ERR_BADARG); return;}
+  FETpulseReq[sw - 1] = width;
+  cp.sendACK();
+}
 static Command testCmds[] = {
   {"WDTHANG",CMDfunction,0,(void *)watchdogHang,NULL,    "Test build: hang to test the watchdog"},
+  {"TFETPULSE",CMDfunction,2,(void *)testFETpulse,NULL,  "Test build: TWI FET pulse request,switch,width"},
   {NULL}
 };
 static CommandList testList = {testCmds, NULL};
@@ -1432,7 +1462,7 @@ void setup()
   cp.registerCommands(dbg.debugCommands());
   cp.registerCommands(tcmds.threadCmdList());       // TLIST, ?TENA, ?TINT...
   cp.registerCommands(scripts.scriptCmdList());     // SCRIPTLOAD, GSCRIPTST...
-#ifdef WDT_TEST
+#ifdef TEST_BUILD
   cp.registerCommands(&testList);
 #endif
   scripts.registerSyscalls(scriptSyscalls, sizeof(scriptSyscalls) / sizeof(scriptSyscalls[0]));
@@ -1481,6 +1511,7 @@ void loop()
     }
   }
   processDatagrams();
+  serviceFETpulses();
   // Start or stop pulse generators whose enable changed (command, TWI write or Restore)
   for(int i = 0; i < 2; i++)
   {

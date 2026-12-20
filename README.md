@@ -197,7 +197,6 @@ Found during the PlatformIO port review and left unchanged because they need har
 - `GET_DCBS_VRB` (0x42) is defined but unused; the voltage readbacks are returned for `GET_DCBS_RBTST` (0x46). Confirm which code MIPS uses.
 - Several ISR-shared fields (`dcbs.PG[].enable`, DIN callback tables) are not `volatile`.
 - A pulse generator with width 0 or pulse count 0 never finishes its sequence, so it is not re-armed or disabled.
-- `SET_DCBS_FETPULSE` (TWI) waits for the pulse width (up to 10 ms) inside the I2C interrupt.
 - `SRAMP` does not check that time points increase, and leaves a partly updated table if an argument is bad.
 - No automated tests; `test/` is empty. Command parsing could be covered with the GAACE_Core test setup.
 
