@@ -102,7 +102,7 @@ the first argument. Use the built-in help for the full list with descriptions. M
 
 | Group | Commands |
 |-------|----------|
-| System | `GVER`, `?NAME`, `SAVE`, `RESTORE`, `FORMAT`, `BLOAD` (bootloader for firmware update), `STWIADD`/`GTWIADD` (hex, valid 0x08–0x77, applied after `SAVE` and reset) |
+| System | `GVER`, `?NAME`, `SAVE`, `RESTORE`, `FORMAT`, `BLOAD` (bootloader for firmware update), `RESET` (restart the firmware: HV supply off and generators stopped first, settings and scripts reloaded; refused from scripts), `STWIADD`/`GTWIADD` (hex, valid 0x08–0x77, applied after `SAVE` and reset) |
 | DC bias | `SDCBS`/`GDCBS`, `GDCBSV` (readback), `SDCPWR`/`GDCPWR`, `?RBTST`, `CALCH` |
 | Digital IO and FETs | `SDIO`/`GDIO`, `SSW`/`GSW`, `PSW`, `STRGSW`/`GTRGSW` |
 | Pulse generator | `SPG*` / `GPG*`: `ENA`, `RET`, `ARMT`, `ARML`, `TRG`, `TRGL`, `SKIP`, `DLY`, `WDTH`, `TRGO`, `TRGF`, `OUTCH`, `PV`, `NUM`, `PER` |

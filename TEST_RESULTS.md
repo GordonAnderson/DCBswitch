@@ -164,3 +164,14 @@ skipped (no MIPS controller).
 - T13.3 PASS: `pio run -t upload` programmed the board without pressing the button; afterwards
   GVER normal, GDCPWR = OFF, GPGENA,1 = FALSE
 - T13.4 PASS: `BLOAD,1` was NAKed; the board kept running
+
+## T14 Restart (RESET)
+- T14.1 PASS: a script calling `cmd("RESET")` was refused (result 0); uptime kept counting (0.29 then
+  0.34 minutes), so the board did not restart
+- T14.2 PASS: with `SDCBS,1,5` saved, `SDCBS,1,2` unsaved, the supply ON and pulse generator 1
+  enabled, `RESET` replied ACK (read 40 ms after sending); the port disappeared at once and came back
+  after 0.7 s
+- T14.3 PASS: GVER normal, uptime 0.04 minutes, GDCPWR = OFF, GPGENA,1 = FALSE, GDCBS,1 = 5.00
+  (saved settings loaded, the unsaved 2 gone)
+- T14.4 PASS: `RESET,1` was NAKed; the board kept running
+- T14.5 SKIPPED (needs a MIPS controller for TWITALK)

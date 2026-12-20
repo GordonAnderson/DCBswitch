@@ -406,6 +406,19 @@ port; `pio run -t upload` then programs it without the button.
 | T13.3 | `pio run -t upload` (no button press), reopen the port; `GVER`; `GDCPWR`; `GPGENA,1` | Upload succeeds; version reply; `OFF`; `FALSE` |
 | T13.4 | `BLOAD,1` | NAK (no arguments allowed), board keeps running |
 
+## T14 Restart (RESET)
+
+`RESET` restarts the firmware without removing power, as a power cycle would. The serial port
+disappears briefly and comes back under the same name; reopen it. T14.5 needs a MIPS controller.
+
+| ID | Steps | Expected |
+|----|-------|----------|
+| T14.1 | Upload a script containing `a = cmd("RESET");` to slot 0, `STENA,Script0,TRUE`, wait 2 s, `STENA,Script0,FALSE`; `UPTIME`; `GSCRIPTVAR,0,0` | ACK; uptime unchanged, not near 0 (board did not restart); first value `0` (RESET NAKed from a script) |
+| T14.2 | `SDCBS,1,5`; `SAVE`; `SDCBS,1,2`; `SRBTST,FALSE`; `SDCPWR,ON`; `T5 common setup` then `SPGENA,1,TRUE`; `RESET` | ACK each; ACK for `RESET`, then the port disappears and comes back within 5 s |
+| T14.3 | Reopen the port; `GVER`; `UPTIME`; `GDCPWR`; `GPGENA,1`; `GDCBS,1` | Version reply; under 0.1 minutes; `OFF`; `FALSE`; `5.00` (saved settings loaded, the unsaved 2 is gone) |
+| T14.4 | `RESET,1` | NAK (no arguments allowed), board keeps running |
+| T14.5 | (MIPS controller, optional) `TWITALK,<board>,84`; `GVER`; `RESET`; wait 2 s; ESC; `TWITALK,<board>,84`; `UPTIME`; ESC | Version reply; ACK; MIPS prompt after ESC; uptime under 0.1 minutes |
+
 ## Finish
 
 Write `TEST_RESULTS.md` with: date, Teensy port, firmware commit (`git rev-parse --short HEAD`),

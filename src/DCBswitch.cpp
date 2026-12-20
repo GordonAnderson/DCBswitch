@@ -96,9 +96,11 @@
 //    - Added script syscalls: now_ms, din, dout, fet, readback, set_dcb, get_dcb
 //    - Added saving scripts to flash (SCRIPTSAVE, SCRIPTRESTORE, SCRIPTERASE,
 //      GSCRIPTSAVED), reloaded stopped at boot unless saved with AUTORUN
-//    - CALCH, SAVE, FORMAT, PSW and the script save commands are refused from scripts
+//    - CALCH, SAVE, FORMAT, PSW, BLOAD, RESET and the script save commands are refused from scripts
 //    - Added BLOAD: reboots into the Teensy bootloader for firmware updates over USB without
 //      pressing the program button. Turns the HV supply off and stops the generators first
+//    - Added RESET: restarts the firmware after turning the HV supply off and stopping the
+//      generators. Replaces the GAACE_Core debug RESET. Refused from scripts, works over TWI
 //
 // Gordon Anderson
 //
@@ -222,6 +224,7 @@ Command dbsCmds[] =
   {"RESTORE",CMDfunction,0,(void *)RestoreSettings,NULL, "Restore system setting from flash"},
   {"FORMAT",CMDfunction,0,(void *)formatFlashDrive,NULL, "Formats the flash storage, all data will be lost"},
   {"BLOAD",CMDfunction,0,(void *)bootloader,NULL,        "Jump to bootloader for firmware update over USB"},
+  {"RESET",CMDfunction,0,(void *)softwareReset,NULL,     "Restart the firmware, HV supply off and generators stopped first"},
   {"STWIADD",CMDfunction,1,(void *)setTWIaddress,NULL,   "Sets the TWI address, hex"},
   {"GTWIADD",CMDfunction,0,(void *)getTWIaddress,NULL,   "Returns the TWI address, hex"},
   // DC bias voltage commands
@@ -1349,6 +1352,8 @@ void RestoreSettings(void)
   else cp.sendNAK(ERR_EEPROMWRITE);
 }
 
+static void stopForRestart(void);
+
 // BLOAD command. Reboots into the Teensy bootloader so new firmware can be loaded over USB
 // with the Teensy Loader without pressing the Teensy's program button. The HV supply is turned
 // off and the pulse and ramp generators are stopped first. Refused from a script, and over TWI
@@ -1358,6 +1363,35 @@ void bootloader(void)
   if(scriptBlocked()) return;
   if(!cp.checkExpectedArgs(0)) return;
   if(twiSerialActive) {cp.sendNAK(ERR_BADCMD); return;}
+  stopForRestart();
+  cp.sendACK();
+  Serial.flush();
+  delay(100);
+  _reboot_Teensyduino_();
+}
+
+// RESET command. Restarts the firmware, as a power cycle would but without removing power:
+// the module starts with the HV supply off and the generators stopped, then loads its saved
+// settings and scripts. The HV supply is turned off and the generators are stopped before the
+// restart. Refused from a script, so an AUTORUN script cannot keep the module restarting.
+// Works over TWI (TWITALK): the delay gives the MIPS controller time to read the ACK; the module
+// then restarts outside TWI serial mode, so press ESC in MIPS comms to leave TWITALK.
+// Replaces GAACE_Core's debug RESET, which restarts without turning anything off.
+void softwareReset(void)
+{
+  if(scriptBlocked()) return;
+  if(!cp.checkExpectedArgs(0)) return;
+  stopForRestart();
+  cp.sendACK();
+  Serial.flush();
+  delay(twiSerialActive ? 250 : 100);
+  SCB_AIRCR = 0x05FA0004;         // VECTKEY | SYSRESETREQ: restart the processor
+  while(true);
+}
+
+// Turns the HV supply off and stops the ramp and pulse generators, before BLOAD or RESET
+static void stopForRestart(void)
+{
   dcbs.pwrEnable = false;
   digitalWrite(PWROFF, HIGH);
   rampStop();
@@ -1367,10 +1401,6 @@ void bootloader(void)
     if(dcbs.PG[i].enable) pulseGenDisable(i);
     dcbs.PG[i].enable = false;
   }
-  cp.sendACK();
-  Serial.flush();
-  delay(100);
-  _reboot_Teensyduino_();
 }
 
 // FORMAT command. Erases the flash file system.
